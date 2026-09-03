@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">资产台账</title>
+  <desc id="desc">Three layered ledger plates forming an abstract asset mark.</desc>
+  <rect width="512" height="512" rx="128" fill="#183c37"/>
+  <path d="M114 168 256 104l142 64-142 64-142-64Z" fill="#e8d5ad"/>
+  <path d="M114 168v72l142 66v-72l-142-66Z" fill="#bf8c55"/>
+  <path d="m398 168-142 66v72l142-66v-72Z" fill="#9f6e46"/>
+  <path d="M114 240 256 306l142-66v72l-142 66-142-66v-72Z" fill="#e8d5ad" opacity=".92"/>
+  <path d="M114 312 256 378l142-66v72l-142 66-142-66v-72Z" fill="#d6ba84" opacity=".9"/>
+  <path d="M180 174h152M180 242h152M180 314h152" stroke="#183c37" stroke-width="10" stroke-linecap="round" opacity=".7"/>
+</svg>

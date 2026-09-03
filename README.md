@@ -1,26 +1,93 @@
-# 016
+# 资产台账 Mini App
 
-一个待确定技术栈的独立项目。
+资产台账是一个嵌入 Yostone-Al Desktop 的 Mini App，用于管理线下实物资产，并直达线上知识库与文件库。
 
-## 当前状态
+## 已实现范围
 
-- Git 仓库已初始化。
-- 技术栈、运行时和业务目标尚待确定。
-- 当前仅包含仓库协作与安全基础文件，未引入未经确认的框架或依赖。
+- 总览页：线下资产数量、状态分布、总价值、最近日志，以及线上资源数量入口。
+- 线下资产：新增和编辑实物名称、分类、购入/退出时间、状态、价值、位置、使用人、备注。
+- 物品日志：创建、更新、维修保养、使用、购入和退出记录均追加到时间线；界面不提供历史日志删除或修改入口。
+- 关联凭证：支持图片和 PDF 本地持久化，详情页可直接打开；也支持保存外部文件库入口链接。
+- AI 图片识别入口：上传识别材料后，调用宿主提供的识别能力，结果以可编辑草稿回填，用户确认后才保存。
+- 线上资产：默认只显示知识库和文件库的数量、分类与入口；不复制外部数据。
 
-## 开始开发
+## 包格式
 
-在确定项目目标与技术栈后：
+本项目按 `marketplace-package-format.md` 的 Mini App v2 规范组织，根目录直接包含：
 
-1. 补充运行时、安装方式和启动命令。
-2. 建立 `src/`、`tests/` 等与技术栈匹配的目录。
-3. 为核心行为添加可重复运行的验证。
-4. 同步更新本文件与项目级 `AGENTS.md`。
+```text
+manifest.json
+marketplace.json
+assets/icon.svg
+panels/asset-ledger-panel.panel/
+  panel-app.json
+  index.html
+  styles.css
+  app.js
+```
 
-## 安全约定
+扩展 ID 为 `asset.ledger`，初始版本为 `0.1.0`，通用分发，运行模式为 `panel-only`。根目录没有 `SKILL.md` 或 `nextclaw.extension.json`，避免被后台识别为其他类型。
 
-密钥、登录态、Cookie、虚拟环境、依赖、缓存、日志、运行数据和客户数据不应提交到仓库。环境变量请通过本地配置注入，并以不含真实凭据的 `.env.example` 记录必要字段。
+## 本地检查
 
-## Git 约定
+项目不依赖第三方 npm 包。运行：
 
-当前仅配置本地 Git 仓库，未配置 remote、推送、发布或部署流程。
+```bash
+npm run check
+```
+
+该检查会验证根清单、Panel 目录、入口文件、图标、ID、版本、路径和身份清单冲突。当前开发环境没有 `napp` 命令，所以还没有生成 `.napp/bundle.json`、`.napp/checksums.json` 或最终 `.yapp`。
+
+具备 Desktop App Runtime 工具后，发布前运行：
+
+```bash
+napp inspect .
+napp validate-publish . --mode bundle
+napp pack . --mode bundle
+```
+
+最终上传包应使用类似 `asset.ledger-0.1.0.yapp` 的名称，并确保压缩后不超过后台默认 10 MiB。
+
+## 宿主桥接契约
+
+清单声明了 `hostBridge` 能力，但 App 可以在没有桥接实现时启动。宿主如需接入线上资产和 AI，需要在 Panel 环境注入 `window.assetLedgerHost`：
+
+```js
+window.assetLedgerHost = {
+  async getOnlineLibraries() {
+    return [
+      {
+        type: "knowledge",
+        name: "知识库",
+        provider: "宿主平台",
+        count: 12,
+        entryUrl: "https://example.com/knowledge",
+        categories: [{ name: "流程文档", count: 8, url: "https://example.com/knowledge/process" }],
+      },
+      {
+        type: "files",
+        name: "文件库",
+        provider: "宿主平台",
+        count: 34,
+        entryUrl: "https://example.com/files",
+        categories: [{ name: "凭证", count: 20, url: "https://example.com/files/certificates" }],
+      },
+    ];
+  },
+  async extractAssetFields({ images }) {
+    // 宿主负责调用 AI 服务并返回可回填字段；不要把 API Key 放进 App 包。
+    return { fields: { name: "示例名称", category: "办公设备", purchaseDate: "2026-01-01", value: 0 } };
+  },
+  getCurrentUser() {
+    return { name: "当前用户" };
+  },
+};
+```
+
+上面的返回值仅是接口形状示例，不应作为生产数据。宿主应负责外部平台授权、凭据保管、AI 服务调用和实际文件库上传；App 只消费已授权结果，并对识别字段进行用户确认。
+
+## 数据与安全边界
+
+线下资产和附件使用 Panel 的 IndexedDB 本地持久化；没有 IndexedDB 的运行环境只支持无附件的降级存储。附件单文件限制为 25 MiB。外部 URL 仅接受 `http` / `https`，并在新窗口打开。
+
+包内不包含平台密钥、Token、Cookie、真实客户数据或开发机绝对路径。线上平台和 AI 的具体供应商尚未在需求中指定，因此暂未绑定任何平台 API 或域名。

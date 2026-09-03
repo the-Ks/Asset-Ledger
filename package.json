@@ -1,0 +1,10 @@
+{
+  "name": "asset-ledger-mini-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Asset Ledger Mini App package for Yostone-Al Desktop.",
+  "scripts": {
+    "check": "node scripts/validate-package.mjs"
+  }
+}

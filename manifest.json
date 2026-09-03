@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 2,
+  "id": "asset.ledger",
+  "name": "资产台账",
+  "version": "0.1.0",
+  "description": "管理线下实物资产，并直达线上知识库与文件库。",
+  "icon": "assets/icon.svg",
+  "engines": {
+    "yostone": ">=0.32.0"
+  },
+  "presentation": {
+    "primaryPanel": "asset-ledger-panel"
+  },
+  "runtime": {
+    "profile": "panel-only"
+  },
+  "distribution": {
+    "mode": "universal"
+  },
+  "storage": {
+    "scope": "global",
+    "schemaVersion": 1
+  },
+  "permissions": {
+    "storage": {
+      "namespace": "asset-ledger"
+    },
+    "capabilities": {
+      "hostBridge": true,
+      "nativeProcess": false
+    }
+  },
+  "components": [
+    {
+      "kind": "panel",
+      "path": "panels/asset-ledger-panel.panel"
+    }
+  ]
+}

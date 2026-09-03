@@ -1,0 +1,6 @@
+{
+  "id": "asset-ledger-panel",
+  "title": "资产台账",
+  "description": "管理线下实物资产，直达线上知识库与文件库。",
+  "entry": "index.html"
+}
