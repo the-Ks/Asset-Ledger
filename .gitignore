@@ -1,0 +1,51 @@
+# Operating-system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor and IDE state
+.idea/
+*.swp
+*.swo
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Dependencies and virtual environments
+node_modules/
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+
+# Build artifacts and tool caches
+dist/
+build/
+out/
+target/
+coverage/
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.parcel-cache/
+
+# Logs, temporary files, and runtime state
+*.log
+logs/
+tmp/
+temp/
+*.pid
+
+# Local databases and customer/runtime data
+data/
+*.db
+*.sqlite
+*.sqlite3
