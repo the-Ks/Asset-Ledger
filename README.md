@@ -50,7 +50,7 @@ napp pack . --mode bundle
 
 ## 宿主桥接契约
 
-清单声明了 `hostBridge` 能力，但 App 可以在没有桥接实现时启动。宿主如需接入线上资产和 AI，需要在 Panel 环境注入 `window.assetLedgerHost`：
+清单声明了 `hostBridge` 能力，但 App 可以在没有桥接实现时启动。宿主如需接入线上资产和 AI，需要在 Panel 环境注入 `window.assetLedgerHost`。AI 只保留版本化接口，不绑定模型、供应商或请求方式：
 
 ```js
 window.assetLedgerHost = {
@@ -74,9 +74,14 @@ window.assetLedgerHost = {
       },
     ];
   },
-  async extractAssetFields({ images }) {
-    // 宿主负责调用 AI 服务并返回可回填字段；不要把 API Key 放进 App 包。
-    return { fields: { name: "示例名称", category: "办公设备", purchaseDate: "2026-01-01", value: 0 } };
+  ai: {
+    async extractAssetFields({ contractVersion, files, requestedFields }) {
+      // 主项目在这里接入选定的 AI；不要把 API Key 放进 App 包。
+      // files: [{ name, type, dataUrl }]
+      // requestedFields: ["name", "category", "purchaseDate", "exitDate", "status", "value", "location", "custodian", "notes"]
+      // 返回：{ contractVersion, fields: { ... } }
+      throw new Error(`请由主项目实现 ${contractVersion}，当前未配置 AI Provider`);
+    }
   },
   getCurrentUser() {
     return { name: "当前用户" };
@@ -84,7 +89,9 @@ window.assetLedgerHost = {
 };
 ```
 
-上面的返回值仅是接口形状示例，不应作为生产数据。宿主应负责外部平台授权、凭据保管、AI 服务调用和实际文件库上传；App 只消费已授权结果，并对识别字段进行用户确认。
+AI 返回字段只能使用上述白名单；日期使用 `YYYY-MM-DD`，状态使用 `active`、`maintenance` 或 `worn`，价值使用非负数字。App 会再次校验返回值，只把有效字段回填到可编辑草稿，用户确认后才保存。
+
+宿主应负责外部平台授权、凭据保管、AI 服务调用和实际文件库上传；App 只消费已授权结果。`getOnlineLibraries` 与 `ai.extractAssetFields` 都是接口预留，不代表当前已经绑定具体服务。
 
 ## 数据与安全边界
 

@@ -3,6 +3,8 @@ const DB_VERSION = 1;
 const ASSET_FALLBACK_KEY = "asset-ledger-assets-v1";
 const ONLINE_FALLBACK_KEY = "asset-ledger-online-v1";
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+const AI_CONTRACT_VERSION = "asset-ledger.ai.extract-fields.v1";
+const AI_FIELD_KEYS = ["name", "category", "purchaseDate", "exitDate", "status", "value", "location", "custodian", "notes"];
 
 const STATUS_LABELS = {
   active: "使用中",
@@ -178,6 +180,12 @@ function statusDot(connected) {
 
 function getHostBridge() {
   return window.assetLedgerHost || window.yostoneAssetLedger || null;
+}
+
+function getAiProvider() {
+  const bridge = getHostBridge();
+  const provider = bridge?.ai?.extractAssetFields;
+  return typeof provider === "function" ? provider.bind(bridge.ai) : null;
 }
 
 function getCurrentOperator() {
@@ -788,6 +796,30 @@ function fileToDataUrl(file) {
   });
 }
 
+function normalizeAiFields(response) {
+  const source = response?.fields && typeof response.fields === "object" ? response.fields : response;
+  if (!source || typeof source !== "object") return {};
+  const fields = {};
+  for (const key of AI_FIELD_KEYS) {
+    const raw = source[key];
+    if (raw === undefined || raw === null || raw === "") continue;
+    if (["name", "category", "location", "custodian", "notes"].includes(key)) {
+      fields[key] = String(raw).trim().slice(0, key === "notes" ? 1000 : 120);
+      continue;
+    }
+    if (["purchaseDate", "exitDate"].includes(key) && /^\d{4}-\d{2}-\d{2}$/.test(String(raw))) {
+      fields[key] = String(raw);
+      continue;
+    }
+    if (key === "status" && STATUS_LABELS[String(raw)]) {
+      fields[key] = String(raw);
+      continue;
+    }
+    if (key === "value" && Number.isFinite(Number(raw)) && Number(raw) >= 0) fields[key] = Number(raw);
+  }
+  return fields;
+}
+
 function setFormMessage(id, message, tone = "error") {
   const target = document.querySelector(`#${id}`);
   if (!target) return;
@@ -796,15 +828,15 @@ function setFormMessage(id, message, tone = "error") {
 }
 
 async function runAiExtraction() {
-  const bridge = getHostBridge();
   const files = activeDraft?.files || [];
   if (!files.length) {
     setFormMessage("asset-form-message", "请先上传至少一张图片或 PDF。", "error");
     showToast("请先上传识别材料", "error");
     return;
   }
-  if (typeof bridge?.extractAssetFields !== "function") {
-    const message = "宿主尚未提供 AI 识别能力。当前包已预留 extractAssetFields 接口，未配置时不会伪造识别结果。";
+  const provider = getAiProvider();
+  if (!provider) {
+    const message = "宿主尚未提供 AI 识别能力。请实现 window.assetLedgerHost.ai.extractAssetFields 接口。";
     setFormMessage("asset-form-message", message, "error");
     showToast("AI 识别尚未接入宿主服务", "error");
     return;
@@ -816,13 +848,14 @@ async function runAiExtraction() {
   }
   try {
     const images = await Promise.all(files.map(async (file) => ({ name: file.name, type: file.type, dataUrl: await fileToDataUrl(file) })));
-    const extracted = await bridge.extractAssetFields({ images });
-    const fields = extracted?.fields || extracted || {};
+    const extracted = await provider({ contractVersion: AI_CONTRACT_VERSION, files: images, requestedFields: AI_FIELD_KEYS });
+    const fields = normalizeAiFields(extracted);
     const fieldMap = {
       name: "asset-name",
       category: "asset-category",
       purchaseDate: "asset-purchase-date",
       exitDate: "asset-exit-date",
+      status: "asset-status",
       value: "asset-value",
       location: "asset-location",
       custodian: "asset-custodian",
@@ -835,6 +868,7 @@ async function runAiExtraction() {
       input.value = String(fields[key]).slice(0, input.maxLength > 0 ? input.maxLength : 1000);
       filled += 1;
     });
+    if (!filled) throw new Error("AI 未返回可用字段");
     setFormMessage("asset-form-message", `已识别 ${filled} 个字段，请核对后保存。`, "success");
     showToast(`AI 识别完成，已回填 ${filled} 个字段`);
   } catch (error) {
