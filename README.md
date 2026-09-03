@@ -36,7 +36,7 @@ panels/asset-ledger-panel.panel/
 npm run check
 ```
 
-该检查会验证根清单、Panel 目录、入口文件、图标、ID、版本、路径和身份清单冲突。当前开发环境没有 `napp` 命令，所以还没有生成 `.napp/bundle.json`、`.napp/checksums.json` 或最终 `.yapp`。
+该检查会验证根清单、Panel 目录、入口文件、图标、ID、版本、路径和身份清单冲突。生成发布包后，`npm run check:release` 还会校验 `.napp` 元数据和每个文件的真实 SHA-256。
 
 具备 Desktop App Runtime 工具后，发布前运行：
 
@@ -46,7 +46,13 @@ napp validate-publish . --mode bundle
 napp pack . --mode bundle
 ```
 
-最终上传包应使用类似 `asset.ledger-0.1.0.yapp` 的名称，并确保压缩后不超过后台默认 10 MiB。
+当前工作区没有官方 `napp` 命令，因此提供了零依赖的兼容打包命令，生成同样的 bundle 元数据、真实 SHA-256 和 ZIP 容器：
+
+```bash
+npm run release
+```
+
+产物位于 `dist/asset.ledger-0.1.0.yapp`，ZIP 根目录直接包含 `manifest.json`、`marketplace.json`、运行组件和 `.napp/`。压缩包不超过后台默认 10 MiB；如果主项目有官方 Desktop App Runtime，交付前仍建议用官方 `napp validate-publish` 和实际安装器复核一次。
 
 ## 宿主桥接契约
 

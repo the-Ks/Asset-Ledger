@@ -5,6 +5,9 @@
   "type": "module",
   "description": "Asset Ledger Mini App package for Yostone-Al Desktop.",
   "scripts": {
-    "check": "node scripts/validate-package.mjs"
+    "check": "node scripts/validate-package.mjs",
+    "check:release": "node scripts/validate-package.mjs --release",
+    "pack:yapp": "node scripts/pack-yapp.mjs",
+    "release": "npm run pack:yapp && npm run check:release"
   }
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
@@ -63,6 +64,10 @@ function fileExists(relativePath) {
   return existsSync(absolutePath) && statSync(absolutePath).isFile();
 }
 
+function sha256(relativePath) {
+  return createHash("sha256").update(readFileSync(join(root, relativePath))).digest("hex");
+}
+
 const manifest = readJson("manifest.json");
 const marketplace = readJson("marketplace.json");
 
@@ -112,9 +117,48 @@ if (marketplace) {
 if (existsSync(join(root, "SKILL.md"))) reportError("App 包根目录不能同时放置 SKILL.md，以免被识别成 Skill");
 if (existsSync(join(root, "nextclaw.extension.json"))) reportError("App 包根目录不能同时放置 nextclaw.extension.json，以免被识别成 Connector");
 
-if (!existsSync(join(root, ".napp", "bundle.json")) || !existsSync(join(root, ".napp", "checksums.json"))) {
+const bundlePath = join(root, ".napp", "bundle.json");
+const checksumsPath = join(root, ".napp", "checksums.json");
+if (!existsSync(bundlePath) || !existsSync(checksumsPath)) {
   if (releaseMode) reportError("发布模式要求由 napp 生成 .napp/bundle.json 和 .napp/checksums.json");
   else reportWarning("尚未生成 .napp bundle 元数据；发布前请使用 napp validate-publish 和 napp pack");
+} else {
+  const bundle = readJson(".napp/bundle.json");
+  const checksums = readJson(".napp/checksums.json");
+
+  if (bundle) {
+    if (bundle.bundleFormatVersion !== 1) reportError(".napp/bundle.json.bundleFormatVersion 必须为 1");
+    if (bundle.distributionMode !== "bundle") reportError(".napp/bundle.json.distributionMode 必须为 bundle");
+    if (manifest?.id && bundle.appId !== manifest.id) reportError(".napp/bundle.json.appId 与 manifest.json.id 不一致");
+    if (manifest?.name && bundle.name !== manifest.name) reportError(".napp/bundle.json.name 与 manifest.json.name 不一致");
+    if (manifest?.version && bundle.version !== manifest.version) reportError(".napp/bundle.json.version 与 manifest.json.version 不一致");
+    if (bundle.entryManifest !== "manifest.json") reportError(".napp/bundle.json.entryManifest 必须为 manifest.json");
+    if (bundle.checksumsFile !== ".napp/checksums.json") reportError(".napp/bundle.json.checksumsFile 必须为 .napp/checksums.json");
+  }
+
+  if (checksums) {
+    if (checksums.algorithm !== "sha256") reportError(".napp/checksums.json.algorithm 必须为 sha256");
+    if (!checksums.files || typeof checksums.files !== "object" || Array.isArray(checksums.files)) {
+      reportError(".napp/checksums.json.files 必须是对象");
+    } else {
+      const checksumEntries = Object.entries(checksums.files);
+      if (!checksumEntries.some(([file]) => file === ".napp/bundle.json")) reportError("checksums.files 必须包含 .napp/bundle.json");
+      if (checksumEntries.some(([file]) => file === ".napp/checksums.json")) reportError("checksums.files 不应包含 .napp/checksums.json");
+
+      for (const [file, expectedHash] of checksumEntries) {
+        if (!safeRelativePath(file, "checksums.files path")) continue;
+        if (!/^[a-f0-9]{64}$/.test(expectedHash)) {
+          reportError(`checksums.files.${file} 不是小写 SHA-256`);
+          continue;
+        }
+        if (!fileExists(file)) {
+          reportError(`checksums.files 指向的文件不存在：${file}`);
+          continue;
+        }
+        if (sha256(file) !== expectedHash) reportError(`checksums.files 校验失败：${file}`);
+      }
+    }
+  }
 }
 
 for (const warning of warnings) console.log(`WARN  ${warning}`);
