@@ -7,7 +7,7 @@
 - 总览页：线下资产数量、状态分布、总价值、最近日志，以及线上资源数量入口。
 - 线下资产：新增和编辑实物名称、分类、购入/退出时间、状态、价值、位置、使用人、备注。
 - 物品日志：创建、更新、维修保养、使用、购入和退出记录均追加到时间线；界面不提供历史日志删除或修改入口。
-- 关联凭证：支持图片和 PDF 本地持久化，详情页可直接打开；也支持保存外部文件库入口链接。
+- 关联凭证：支持图片和 PDF 本地持久化；保存资产时自动尝试上传到宿主选择的线上文件库，成功后详情页直接打开线上文件，失败只提示并保留本地副本。
 - AI 图片识别入口：上传识别材料后，调用宿主提供的识别能力，结果以可编辑草稿回填，用户确认后才保存。
 - 线上资产：默认只显示知识库和文件库的数量、分类与入口；不复制外部数据。
 
@@ -74,6 +74,14 @@ window.assetLedgerHost = {
       },
     ];
   },
+  fileLibrary: {
+    async upload({ contractVersion, asset, attachment }) {
+      // 主项目根据当前用户接入钉钉、飞书、企业微信、OneDrive或自建文件库。
+      // attachment.file 是浏览器 File/Blob；不要把平台凭据放进 App 包。
+      // 返回：{ provider, fileId, url, name, size, mimeType }
+      throw new Error(`请由主项目实现 ${contractVersion}，当前未配置文件库 Provider`);
+    }
+  },
   ai: {
     async extractAssetFields({ contractVersion, files, requestedFields }) {
       // 主项目在这里接入选定的 AI；不要把 API Key 放进 App 包。
@@ -91,7 +99,9 @@ window.assetLedgerHost = {
 
 AI 返回字段只能使用上述白名单；日期使用 `YYYY-MM-DD`，状态使用 `active`、`maintenance` 或 `worn`，价值使用非负数字。App 会再次校验返回值，只把有效字段回填到可编辑草稿，用户确认后才保存。
 
-宿主应负责外部平台授权、凭据保管、AI 服务调用和实际文件库上传；App 只消费已授权结果。`getOnlineLibraries` 与 `ai.extractAssetFields` 都是接口预留，不代表当前已经绑定具体服务。
+保存资产时，App 会对本次新增的每个附件调用 `fileLibrary.upload`。请求使用契约版本 `asset-ledger.file-library.upload.v1`，并携带资产 ID、名称、分类和附件元数据。主项目应返回可打开的 `http` / `https` 文件链接；App 会把 `provider`、`fileId` 和 `url` 写入附件的 `external` 字段。没有文件库 Provider 或上传失败时，附件状态会标记为本地/失败，并通过轻提示告知用户，不阻止资产保存。
+
+宿主应负责外部平台授权、凭据保管、AI 服务调用和实际文件库上传；App 只消费已授权结果。`getOnlineLibraries`、`fileLibrary.upload` 与 `ai.extractAssetFields` 都是接口预留，不代表当前已经绑定具体服务。
 
 ## 数据与安全边界
 

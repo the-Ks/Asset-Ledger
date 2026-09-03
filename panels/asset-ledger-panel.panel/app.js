@@ -4,6 +4,7 @@ const ASSET_FALLBACK_KEY = "asset-ledger-assets-v1";
 const ONLINE_FALLBACK_KEY = "asset-ledger-online-v1";
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const AI_CONTRACT_VERSION = "asset-ledger.ai.extract-fields.v1";
+const FILE_LIBRARY_CONTRACT_VERSION = "asset-ledger.file-library.upload.v1";
 const AI_FIELD_KEYS = ["name", "category", "purchaseDate", "exitDate", "status", "value", "location", "custodian", "notes"];
 
 const STATUS_LABELS = {
@@ -159,6 +160,14 @@ function formatBytes(value) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function attachmentUploadLabel(attachment) {
+  const status = attachment?.uploadStatus || "local";
+  if (status === "uploaded") return "已同步线上文件库";
+  if (status === "uploading") return "正在同步";
+  if (status === "failed") return "同步失败 · 已保留本地";
+  return "本地附件";
+}
+
 function validExternalUrl(value) {
   if (!value) return "";
   try {
@@ -167,6 +176,20 @@ function validExternalUrl(value) {
   } catch {
     return "";
   }
+}
+
+function normalizeExternalUpload(response, attachment) {
+  const source = response?.external && typeof response.external === "object" ? response.external : response;
+  const url = validExternalUrl(source?.url || source?.downloadUrl || source?.webUrl || "");
+  if (!url) throw new Error("文件库没有返回可打开的文件链接");
+  return {
+    provider: String(source?.provider || source?.source || "").slice(0, 80),
+    fileId: String(source?.fileId || source?.id || "").slice(0, 200),
+    url,
+    name: String(source?.name || attachment.name).slice(0, 160),
+    size: Number(source?.size) || attachment.size,
+    mimeType: String(source?.mimeType || source?.type || attachment.type).slice(0, 120),
+  };
 }
 
 function statusBadge(status) {
@@ -186,6 +209,12 @@ function getAiProvider() {
   const bridge = getHostBridge();
   const provider = bridge?.ai?.extractAssetFields;
   return typeof provider === "function" ? provider.bind(bridge.ai) : null;
+}
+
+function getFileLibraryUploader() {
+  const bridge = getHostBridge();
+  const uploader = bridge?.fileLibrary?.upload;
+  return typeof uploader === "function" ? uploader.bind(bridge.fileLibrary) : null;
 }
 
 function getCurrentOperator() {
@@ -730,7 +759,7 @@ function renderExistingAttachments(asset) {
   if (!attachments.length) return "";
   return `<div class="file-preview-list">${attachments
     .map(
-      (attachment) => `<div class="file-preview"><span class="file-preview-icon">${icon(attachment.type?.startsWith("image/") ? "image" : "file", 16)}</span><div><div class="file-preview-name">${escapeHtml(attachment.name)}</div><div class="file-preview-type">已保存 · ${formatBytes(attachment.size)}</div></div></div>`,
+      (attachment) => `<div class="file-preview"><span class="file-preview-icon">${icon(attachment.type?.startsWith("image/") ? "image" : "file", 16)}</span><div><div class="file-preview-name">${escapeHtml(attachment.name)}</div><div class="file-preview-type">${attachmentUploadLabel(attachment)} · ${formatBytes(attachment.size)}</div></div></div>`,
     )
     .join("")}</div>`;
 }
@@ -772,7 +801,7 @@ function openAssetModal(assetId = "") {
         <div class="field"><label for="asset-location">存放位置</label><input id="asset-location" name="location" maxlength="120" value="${escapeHtml(valueOfAsset(asset, "location"))}" placeholder="例如：A 区 · 3 层 · 03 号柜" /></div>
         <div class="field"><label for="asset-custodian">使用人 / 保管人</label><input id="asset-custodian" name="custodian" maxlength="80" value="${escapeHtml(valueOfAsset(asset, "custodian"))}" placeholder="例如：张三" /></div>
         <div class="field is-wide"><label for="asset-certificate-url">关联文件库链接</label><input id="asset-certificate-url" name="certificateUrl" type="url" value="${escapeHtml(valueOfAsset(asset, "certificateUrl"))}" placeholder="可选：发票、保修卡或说明书在文件库中的链接" /></div>
-        <div class="field is-wide"><label>上传凭证与图片</label><label class="upload-zone" for="asset-files"><input id="asset-files" name="files" type="file" accept="image/*,.pdf,application/pdf" multiple /><span class="upload-icon">${icon("image", 17)}</span><span class="upload-title">拖入或选择物品实拍、发票、保修卡、说明书</span><span class="upload-hint">图片或 PDF · 文件会保存在本地台账中</span></label>${renderExistingAttachments(asset)}<div id="file-preview-list" class="file-preview-list"></div></div>
+        <div class="field is-wide"><label>上传凭证与图片</label><label class="upload-zone" for="asset-files"><input id="asset-files" name="files" type="file" accept="image/*,.pdf,application/pdf" multiple /><span class="upload-icon">${icon("image", 17)}</span><span class="upload-title">拖入或选择物品实拍、发票、保修卡、说明书</span><span class="upload-hint">图片或 PDF · 保存资产时尝试同步到线上文件库，失败仍保留本地副本</span></label>${renderExistingAttachments(asset)}<div id="file-preview-list" class="file-preview-list"></div></div>
         <div class="field is-wide"><div class="ai-callout"><div class="ai-callout-copy">${icon("spark", 17)}<div><strong>AI 图片识别</strong><p>识别图片中的名称、分类、购入日期和金额，结果会先回填为可编辑草稿。</p></div></div><button class="small-button" type="button" data-action="run-ai">开始识别 ${icon("arrow", 13)}</button></div></div>
         <div class="field is-wide"><label for="asset-notes">备注信息</label><textarea id="asset-notes" name="notes" maxlength="1000" placeholder="补充型号、序列号或其他备注">${escapeHtml(valueOfAsset(asset, "notes"))}</textarea></div>
       </div>
@@ -915,9 +944,20 @@ async function saveAsset(event) {
     }
   }
   const attachments = [...(existing?.attachments || [])];
+  const newAttachments = [];
   try {
     for (const file of files) {
       const attachmentId = uid("attachment");
+      const attachment = {
+        id: attachmentId,
+        name: file.name,
+        type: file.type || "application/octet-stream",
+        size: file.size,
+        kind: classifyAttachment(file),
+        uploadStatus: "local",
+        external: null,
+        createdAt: timestamp,
+      };
       await repository.putAttachment({
         id: attachmentId,
         assetId: id,
@@ -928,7 +968,8 @@ async function saveAsset(event) {
         createdAt: timestamp,
         blob: file,
       });
-      attachments.push({ id: attachmentId, name: file.name, type: file.type || "application/octet-stream", size: file.size, kind: classifyAttachment(file), createdAt: timestamp });
+      attachments.push(attachment);
+      newAttachments.push({ file, metadata: attachment });
     }
     const logType = existing ? "update" : "create";
     const logs = Array.isArray(existing?.logs) ? [...existing.logs] : [];
@@ -957,16 +998,63 @@ async function saveAsset(event) {
     state.view = "offline";
     render();
     showToast(existing ? "资产信息已更新，更新日志已追加" : "实物资产已加入台账");
+    if (newAttachments.length) void uploadNewAttachments(nextAsset, newAttachments);
   } catch (error) {
     setFormMessage("asset-form-message", `保存失败：${error.message || "本地存储异常"}`, "error");
     showToast("资产保存失败", "error");
   }
 }
 
+async function updateAttachmentState(assetId, attachmentId, changes) {
+  const current = state.assets.find((asset) => asset.id === assetId);
+  if (!current) return null;
+  const next = {
+    ...current,
+    attachments: (current.attachments || []).map((attachment) => (attachment.id === attachmentId ? { ...attachment, ...changes } : attachment)),
+  };
+  await repository.putAsset(next);
+  state.assets = state.assets.map((asset) => (asset.id === assetId ? next : asset));
+  return next;
+}
+
+async function uploadNewAttachments(asset, candidates) {
+  const uploader = getFileLibraryUploader();
+  if (!uploader) {
+    showToast("未连接线上文件库，凭证已保存到本地。", "error");
+    return;
+  }
+  let uploadedCount = 0;
+  for (const candidate of candidates) {
+    const { file, metadata } = candidate;
+    try {
+      await updateAttachmentState(asset.id, metadata.id, { uploadStatus: "uploading" });
+      const response = await uploader({
+        contractVersion: FILE_LIBRARY_CONTRACT_VERSION,
+        asset: { id: asset.id, name: asset.name, category: asset.category },
+        attachment: { id: metadata.id, name: metadata.name, type: metadata.type, size: metadata.size, kind: metadata.kind, file },
+      });
+      const external = normalizeExternalUpload(response, metadata);
+      await updateAttachmentState(asset.id, metadata.id, { uploadStatus: "uploaded", external, uploadError: "" });
+      uploadedCount += 1;
+    } catch {
+      await updateAttachmentState(asset.id, metadata.id, { uploadStatus: "failed", uploadError: "upload_failed" });
+      showToast(`凭证「${metadata.name}」上传失败，已保留本地附件。`, "error");
+    }
+  }
+  render();
+  if (uploadedCount) showToast(`已同步 ${uploadedCount} 个凭证到线上文件库`);
+}
+
 function renderAttachmentRows(asset) {
   const attachments = Array.isArray(asset.attachments) ? asset.attachments : [];
   const localRows = attachments.map(
-    (attachment) => `<div class="attachment-row"><span class="attachment-icon">${icon(attachment.type?.startsWith("image/") ? "image" : "file", 14)}</span><div style="min-width:0"><div class="attachment-name">${escapeHtml(attachment.name)}</div><div class="attachment-meta">${formatBytes(attachment.size)} · 本地附件</div></div><button class="attachment-open" type="button" data-action="open-attachment" data-attachment-id="${escapeHtml(attachment.id)}" data-asset-id="${escapeHtml(asset.id)}" aria-label="打开附件">${icon("arrowUpRight", 13)}</button></div>`,
+    (attachment) => {
+      const externalUrl = validExternalUrl(attachment.external?.url || "");
+      const openControl = externalUrl
+        ? `<a class="attachment-open" href="${escapeHtml(externalUrl)}" target="_blank" rel="noopener noreferrer" aria-label="打开线上附件">${icon("arrowUpRight", 13)}</a>`
+        : `<button class="attachment-open" type="button" data-action="open-attachment" data-attachment-id="${escapeHtml(attachment.id)}" data-asset-id="${escapeHtml(asset.id)}" aria-label="打开本地附件">${icon("arrowUpRight", 13)}</button>`;
+      return `<div class="attachment-row"><span class="attachment-icon">${icon(attachment.type?.startsWith("image/") ? "image" : "file", 14)}</span><div style="min-width:0"><div class="attachment-name">${escapeHtml(attachment.name)}</div><div class="attachment-meta">${attachmentUploadLabel(attachment)} · ${formatBytes(attachment.size)}</div></div>${openControl}</div>`;
+    },
   );
   if (asset.certificateUrl) {
     localRows.push(`<a class="attachment-row" href="${escapeHtml(asset.certificateUrl)}" target="_blank" rel="noopener noreferrer"><span class="attachment-icon">${icon("link", 14)}</span><div style="min-width:0"><div class="attachment-name">文件库关联入口</div><div class="attachment-meta">打开外部文件库</div></div><span class="attachment-open">${icon("arrowUpRight", 13)}</span></a>`);
@@ -1039,6 +1127,11 @@ async function openAttachment(assetId, attachmentId) {
   const metadata = asset?.attachments?.find((item) => item.id === attachmentId);
   if (!metadata) {
     showToast("找不到附件记录", "error");
+    return;
+  }
+  const externalUrl = validExternalUrl(metadata.external?.url || "");
+  if (externalUrl) {
+    window.open(externalUrl, "_blank", "noopener,noreferrer");
     return;
   }
   const popup = window.open("", "_blank", "noopener,noreferrer");
