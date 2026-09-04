@@ -6,6 +6,8 @@
 
 - 总览页：线下资产数量、状态分布、总价值、最近日志，以及线上资源数量入口。
 - 线下资产：新增和编辑实物名称、分类、购入/退出时间、状态、价值、位置、使用人、备注。
+- 资产权限与调配：主账号可查看全部资产；子账号只看公司公共资产和本人资产。公司资产支持归还公共、单人分配和多人共享，个人资产即使主账号可见也不能调配。
+- 使用权申请：子账号可申请公司公共资源，主账号可同意或拒绝；同意后自动追加使用人并留下不可删除的资产日志。
 - 物品日志：创建、更新、维修保养、使用、购入和退出记录均追加到时间线；界面不提供历史日志删除或修改入口。
 - 关联凭证：支持图片和 PDF 本地持久化；保存资产时自动尝试上传到宿主选择的线上文件库，成功后详情页直接打开线上文件，失败只提示并保留本地副本。
 - AI 图片识别入口：上传识别材料后，调用宿主提供的识别能力，结果以可编辑草稿回填，用户确认后才保存。
@@ -60,6 +62,34 @@ npm run release
 
 ```js
 window.assetLedgerHost = {
+  access: {
+    async getContext({ contractVersion }) {
+      // 主项目从自己的登录态和权限系统返回当前账号与员工列表。
+      // role: owner = 主账号/老板；member = 子账号/员工。
+      return {
+        contractVersion,
+        actor: { id: "owner-001", name: "老板", role: "owner" },
+        members: [
+          { id: "employee-a", name: "员工 A", role: "member" },
+          { id: "employee-b", name: "员工 B", role: "member" },
+          { id: "employee-c", name: "员工 C", role: "member" },
+        ],
+        permissions: {
+          viewAll: true,
+          manageAllocation: true,
+          approveRequests: true,
+          requestAllocation: false,
+          returnOwnCompany: false,
+        },
+      };
+    },
+    async authorize({ contractVersion, action, assetId, targetUserIds }) {
+      // 生产环境必须由主项目再次校验登录态、资产产权和目标成员权限。
+      // 返回 false 或 { allowed: false, reason } 会阻止本次调配/申请。
+      console.debug("asset-ledger authorization", { contractVersion, action, assetId, targetUserIds });
+      return { allowed: true };
+    },
+  },
   async getOnlineLibraries() {
     return [
       {
@@ -107,7 +137,11 @@ AI 返回字段只能使用上述白名单；日期使用 `YYYY-MM-DD`，状态�
 
 保存资产时，App 会对本次新增的每个附件调用 `fileLibrary.upload`。请求使用契约版本 `asset-ledger.file-library.upload.v1`，并携带资产 ID、名称、分类和附件元数据。主项目应返回可打开的 `http` / `https` 文件链接；App 会把 `provider`、`fileId` 和 `url` 写入附件的 `external` 字段。没有文件库 Provider 或上传失败时，附件状态会标记为本地/失败，并通过轻提示告知用户，不阻止资产保存。
 
-宿主应负责外部平台授权、凭据保管、AI 服务调用和实际文件库上传；App 只消费已授权结果。`getOnlineLibraries`、`fileLibrary.upload` 与 `ai.extractAssetFields` 都是接口预留，不代表当前已经绑定具体服务。
+权限和调配使用契约版本 `asset-ledger.access-control.v1`。`access.getContext()` 返回 `actor`、`members` 和可选的 `permissions`；没有显式权限时，App 按 `owner` / `member` 推导：主账号查看全部、审批申请和调配公司资产，子账号查看公司公共与本人资产、申请公共资源、归还本人名下的公司资产。公司资产以 `ownershipType: "company"` 和 `assigneeIds: []` 表示公共资源，以多个 `assigneeIds` 表示共享；个人资产使用 `ownershipType: "personal"`、`ownerId`，不允许进入调配流程。
+
+可选的 `access.authorize()` 会在申请、审批、归还和调整使用人前调用，动作包括 `requestAllocation`、`approveAllocationRequest`、`rejectAllocationRequest`、`returnOwnCompany`、`manageAllocation`。主项目应在这里或自己的数据层再次校验权限；App 的界面过滤不是安全边界，不能替代服务端/宿主鉴权。员工列表应由主项目返回，App 不创建真实账号。
+
+宿主应负责外部平台授权、凭据保管、AI 服务调用、实际文件库上传和最终权限校验；App 只消费已授权结果。`getOnlineLibraries`、`fileLibrary.upload`、`ai.extractAssetFields` 与 `access.*` 都是接口预留，不代表当前已经绑定具体服务。
 
 ## 数据与安全边界
 

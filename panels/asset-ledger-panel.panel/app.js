@@ -1,10 +1,12 @@
 const DB_NAME = "asset-ledger-local";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const ASSET_FALLBACK_KEY = "asset-ledger-assets-v1";
 const ONLINE_FALLBACK_KEY = "asset-ledger-online-v1";
+const ALLOCATION_REQUESTS_FALLBACK_KEY = "asset-ledger-allocation-requests-v1";
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const AI_CONTRACT_VERSION = "asset-ledger.ai.extract-fields.v1";
 const FILE_LIBRARY_CONTRACT_VERSION = "asset-ledger.file-library.upload.v1";
+const ACCESS_CONTRACT_VERSION = "asset-ledger.access-control.v1";
 const AI_FIELD_KEYS = ["name", "category", "purchaseDate", "exitDate", "status", "value", "location", "custodian", "notes"];
 
 const STATUS_LABELS = {
@@ -29,6 +31,29 @@ const LOG_LABELS = {
   other: "其他日志",
 };
 
+const REQUEST_STATUS_LABELS = {
+  pending: "待审批",
+  approved: "已同意",
+  rejected: "已拒绝",
+};
+
+const REQUEST_STATUS_CLASSES = {
+  pending: "is-pending",
+  approved: "is-approved",
+  rejected: "is-rejected",
+};
+
+const DEFAULT_ACCESS_CONTEXT = {
+  actor: { id: "local-owner", name: "本地老板", role: "owner" },
+  members: [
+    { id: "local-owner", name: "本地老板", role: "owner" },
+    { id: "employee-a", name: "员工 A", role: "member" },
+    { id: "employee-b", name: "员工 B", role: "member" },
+    { id: "employee-c", name: "员工 C", role: "member" },
+  ],
+  permissions: {},
+};
+
 const ICON_PATHS = {
   grid: '<rect x="3" y="3" width="6" height="6" rx="1.2"/><rect x="15" y="3" width="6" height="6" rx="1.2"/><rect x="3" y="15" width="6" height="6" rx="1.2"/><rect x="15" y="15" width="6" height="6" rx="1.2"/>',
   box: '<path d="m4 8 8-4 8 4-8 4-8-4Z"/><path d="M4 8v8l8 4 8-4V8M12 12v8"/>',
@@ -50,6 +75,8 @@ const ICON_PATHS = {
   file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 12h6M9 16h6"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m4 17 4.5-4.5 3.5 3 2.5-2.5L20 18"/>',
   link: '<path d="M10 13.5 8.5 15a3.5 3.5 0 0 1-5-5l2-2a3.5 3.5 0 0 1 5-.1M14 10.5 15.5 9a3.5 3.5 0 0 1 5 5l-2 2a3.5 3.5 0 0 1-5 .1M8.5 15.5l7-7"/>',
+  share: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.6-3.7M8.2 13.2l7.6 3.7"/>',
+  users: '<circle cx="9" cy="8" r="3"/><path d="M3.5 20a5.5 5.5 0 0 1 11 0M16 5.5a2.7 2.7 0 0 1 0 5.2M16.5 13.5a5 5 0 0 1 4 4.5"/>',
   chevron: '<path d="m8 10 4 4 4-4"/>',
   calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/>',
   user: '<circle cx="12" cy="8" r="3"/><path d="M5 20a7 7 0 0 1 14 0"/>',
@@ -87,6 +114,13 @@ const state = {
   view: "overview",
   assets: [],
   online: cloneOnline(DEFAULT_ONLINE),
+  access: {
+    actor: { ...DEFAULT_ACCESS_CONTEXT.actor },
+    members: DEFAULT_ACCESS_CONTEXT.members.map((member) => ({ ...member })),
+    permissions: {},
+  },
+  accessSource: "local-demo",
+  requests: [],
   search: "",
   filterStatus: "all",
 };
@@ -100,6 +134,14 @@ function cloneOnline(items) {
     ...item,
     categories: Array.isArray(item.categories) ? item.categories.map((category) => ({ ...category })) : [],
   }));
+}
+
+function cloneAccess(context) {
+  return {
+    actor: { ...(context?.actor || DEFAULT_ACCESS_CONTEXT.actor) },
+    members: (Array.isArray(context?.members) ? context.members : DEFAULT_ACCESS_CONTEXT.members).map((member) => ({ ...member })),
+    permissions: { ...(context?.permissions || {}) },
+  };
 }
 
 function icon(name, size = 16, className = "") {
@@ -160,6 +202,94 @@ function formatBytes(value) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function getAssetOwnershipType(asset) {
+  return asset?.ownershipType === "personal" ? "personal" : "company";
+}
+
+function getAssetAssigneeIds(asset) {
+  const ids = Array.isArray(asset?.assigneeIds)
+    ? asset.assigneeIds
+    : Array.isArray(asset?.allocation?.userIds)
+      ? asset.allocation.userIds
+      : [];
+  return [...new Set(ids.map((id) => String(id || "").trim()).filter(Boolean))];
+}
+
+function getAssetAssigneeNames(asset) {
+  const storedNames = Array.isArray(asset?.assigneeNames) ? asset.assigneeNames : [];
+  return getAssetAssigneeIds(asset).map((id, index) => getMemberName(id, storedNames[index] || "未知成员"));
+}
+
+function normalizeAsset(asset) {
+  const ownershipType = getAssetOwnershipType(asset);
+  const existingOwnerId = String(asset?.ownerId || "").trim();
+  const ownerId = ownershipType === "personal" ? existingOwnerId || getActorId() : null;
+  const ownerName = ownershipType === "personal" ? String(asset?.ownerName || getMemberName(ownerId, getActorName())).slice(0, 80) : "";
+  const assigneeIds = ownershipType === "company" ? getAssetAssigneeIds(asset) : [];
+  const assigneeNames = assigneeIds.map((id) => getMemberName(id, "未知成员"));
+  return {
+    ...asset,
+    ownershipType,
+    ownerId,
+    ownerName,
+    assigneeIds,
+    assigneeNames,
+  };
+}
+
+function isCompanyAsset(asset) {
+  return getAssetOwnershipType(asset) === "company";
+}
+
+function isCompanyPublic(asset) {
+  return isCompanyAsset(asset) && getAssetAssigneeIds(asset).length === 0;
+}
+
+function canViewAsset(asset) {
+  if (hasPermission("viewAll")) return true;
+  if (getAssetOwnershipType(asset) === "personal") return asset.ownerId === getActorId();
+  const assigneeIds = getAssetAssigneeIds(asset);
+  return assigneeIds.length === 0 || assigneeIds.includes(getActorId());
+}
+
+function getVisibleAssets() {
+  return state.assets.filter(canViewAsset);
+}
+
+function getAssetAllocationLabel(asset) {
+  if (getAssetOwnershipType(asset) === "personal") return `个人资产 · ${asset.ownerName || getMemberName(asset.ownerId, "未标注所有人")}`;
+  const names = getAssetAssigneeNames(asset);
+  if (!names.length) return "公司公共资源";
+  return names.length > 1 ? `公司共用 · ${names.join("、")}` : `公司资产 · ${names[0]}`;
+}
+
+function getAssetAllocationDetail(asset) {
+  if (getAssetOwnershipType(asset) === "personal") return `个人所有：${asset.ownerName || getMemberName(asset.ownerId, "未标注")}`;
+  const names = getAssetAssigneeNames(asset);
+  return names.length ? `当前使用人：${names.join("、")}` : "当前归属：公司公共资源";
+}
+
+function requestStatusBadge(status) {
+  const safeStatus = REQUEST_STATUS_LABELS[status] ? status : "pending";
+  return `<span class="request-status ${REQUEST_STATUS_CLASSES[safeStatus]}">${REQUEST_STATUS_LABELS[safeStatus]}</span>`;
+}
+
+function normalizeRequest(request) {
+  return {
+    id: String(request?.id || uid("request")).slice(0, 180),
+    assetId: String(request?.assetId || "").slice(0, 180),
+    assetName: String(request?.assetName || "未命名资产").slice(0, 120),
+    requesterId: String(request?.requesterId || "").slice(0, 160),
+    requesterName: String(request?.requesterName || "未命名员工").slice(0, 80),
+    status: REQUEST_STATUS_LABELS[request?.status] ? request.status : "pending",
+    note: String(request?.note || "").slice(0, 300),
+    createdAt: request?.createdAt || nowIso(),
+    reviewedAt: request?.reviewedAt || "",
+    reviewerId: String(request?.reviewerId || "").slice(0, 160),
+    reviewerName: String(request?.reviewerName || "").slice(0, 80),
+  };
+}
+
 function attachmentUploadLabel(attachment) {
   const status = attachment?.uploadStatus || "local";
   if (status === "uploaded") return "已同步线上文件库";
@@ -217,7 +347,118 @@ function getFileLibraryUploader() {
   return typeof uploader === "function" ? uploader.bind(bridge.fileLibrary) : null;
 }
 
+function normalizeRole(value) {
+  const role = String(value || "").trim().toLowerCase();
+  return ["owner", "admin", "main", "boss", "主账号", "老板"].includes(role) ? "owner" : "member";
+}
+
+function normalizeAccessContext(payload) {
+  const source = payload && typeof payload === "object" ? payload : {};
+  const actorSource = source.actor || source.currentUser || source.user || {};
+  const actorRole = normalizeRole(actorSource.role || source.role || "member");
+  const actor = {
+    id: String(actorSource.id || actorSource.userId || (actorRole === "owner" ? "local-owner" : "local-member")).slice(0, 160),
+    name: String(actorSource.name || actorSource.displayName || (actorRole === "owner" ? "主账号" : "当前员工")).slice(0, 80),
+    role: actorRole,
+  };
+  const rawMembers = Array.isArray(source.members) ? source.members : [];
+  const members = rawMembers
+    .map((member) => ({
+      id: String(member?.id || member?.userId || "").slice(0, 160),
+      name: String(member?.name || member?.displayName || "未命名成员").slice(0, 80),
+      role: normalizeRole(member?.role),
+    }))
+    .filter((member) => member.id);
+  if (!members.some((member) => member.id === actor.id)) members.unshift(actor);
+  const uniqueMembers = [...new Map(members.map((member) => [member.id, member])).values()];
+  return {
+    actor,
+    members: uniqueMembers,
+    permissions: source.permissions && typeof source.permissions === "object" ? { ...source.permissions } : {},
+  };
+}
+
+async function loadAccessContext() {
+  const bridge = getHostBridge();
+  const provider = bridge?.access?.getContext;
+  if (typeof provider !== "function") {
+    const fallback = cloneAccess(DEFAULT_ACCESS_CONTEXT);
+    try {
+      const legacyUser = bridge?.getCurrentUser?.();
+      if (legacyUser && typeof legacyUser === "object" && (legacyUser.id || legacyUser.name)) {
+        fallback.actor = {
+          id: String(legacyUser.id || "local-owner").slice(0, 160),
+          name: String(legacyUser.name || "本地老板").slice(0, 80),
+          role: "owner",
+        };
+        fallback.members = [{ ...fallback.actor }, ...fallback.members.filter((member) => member.id !== fallback.actor.id)];
+      }
+    } catch {
+      // 本地演示身份不依赖宿主身份接口。
+    }
+    return { context: normalizeAccessContext(fallback), source: "local-demo" };
+  }
+  try {
+    const payload = await provider({ contractVersion: ACCESS_CONTRACT_VERSION });
+    return { context: normalizeAccessContext(payload), source: "host" };
+  } catch (error) {
+    showToast(`宿主权限读取失败：${error.message || "已切换为本地演示身份"}`, "error");
+    return { context: normalizeAccessContext(DEFAULT_ACCESS_CONTEXT), source: "local-demo" };
+  }
+}
+
+function hasPermission(permissionName) {
+  const explicit = state.access.permissions?.[permissionName];
+  if (typeof explicit === "boolean") return explicit;
+  if (state.access.actor.role === "owner") return ["viewAll", "manageAllocation", "approveRequests"].includes(permissionName);
+  return ["requestAllocation", "returnOwnCompany"].includes(permissionName);
+}
+
+function getActorId() {
+  return String(state.access.actor?.id || "local-owner");
+}
+
+function getActorName() {
+  return String(state.access.actor?.name || "本地用户");
+}
+
+function getMember(memberId) {
+  return state.access.members.find((member) => member.id === memberId) || null;
+}
+
+function getMemberName(memberId, fallback = "未知成员") {
+  return getMember(memberId)?.name || fallback;
+}
+
+function getAssignableMembers() {
+  const employees = state.access.members.filter((member) => member.id !== getActorId() && member.role !== "owner");
+  return employees.length ? employees : state.access.members.filter((member) => member.id !== getActorId());
+}
+
+async function authorizeHost(action, asset, details = {}) {
+  const bridge = getHostBridge();
+  const authorize = bridge?.access?.authorize;
+  if (typeof authorize !== "function") return;
+  const response = await authorize({
+    contractVersion: ACCESS_CONTRACT_VERSION,
+    action,
+    actor: state.access.actor,
+    asset: asset
+      ? {
+          id: asset.id,
+          name: asset.name,
+          ownershipType: getAssetOwnershipType(asset),
+          ownerId: asset.ownerId || null,
+          assigneeIds: getAssetAssigneeIds(asset),
+        }
+      : null,
+    ...details,
+  });
+  if (response === false || response?.allowed === false) throw new Error(response?.reason || "宿主权限拒绝了本次操作");
+}
+
 function getCurrentOperator() {
+  if (state.access?.actor?.name) return getActorName();
   const bridge = getHostBridge();
   try {
     const user = bridge?.getCurrentUser?.();
@@ -251,6 +492,7 @@ class LocalRepository {
         if (!db.objectStoreNames.contains("assets")) db.createObjectStore("assets", { keyPath: "id" });
         if (!db.objectStoreNames.contains("attachments")) db.createObjectStore("attachments", { keyPath: "id" });
         if (!db.objectStoreNames.contains("settings")) db.createObjectStore("settings", { keyPath: "key" });
+        if (!db.objectStoreNames.contains("allocationRequests")) db.createObjectStore("allocationRequests", { keyPath: "id" });
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error || new Error("无法打开本地存储"));
@@ -291,6 +533,25 @@ class LocalRepository {
     return requestToPromise(transaction.objectStore("attachments").get(id));
   }
 
+  async listAllocationRequests() {
+    const db = await this.open();
+    if (!db) return this.readFallbackRequests();
+    const transaction = db.transaction("allocationRequests", "readonly");
+    return (await requestToPromise(transaction.objectStore("allocationRequests").getAll())) || [];
+  }
+
+  async putAllocationRequest(request) {
+    const db = await this.open();
+    if (!db) {
+      const requests = this.readFallbackRequests().filter((item) => item.id !== request.id);
+      requests.push(request);
+      window.localStorage.setItem(ALLOCATION_REQUESTS_FALLBACK_KEY, JSON.stringify(requests));
+      return;
+    }
+    const transaction = db.transaction("allocationRequests", "readwrite");
+    await requestToPromise(transaction.objectStore("allocationRequests").put(request));
+  }
+
   async getSetting(key) {
     const db = await this.open();
     if (!db) {
@@ -322,6 +583,16 @@ class LocalRepository {
       const raw = window.localStorage.getItem(ASSET_FALLBACK_KEY);
       const assets = raw ? JSON.parse(raw) : [];
       return Array.isArray(assets) ? assets : [];
+    } catch {
+      return [];
+    }
+  }
+
+  readFallbackRequests() {
+    try {
+      const raw = window.localStorage.getItem(ALLOCATION_REQUESTS_FALLBACK_KEY);
+      const requests = raw ? JSON.parse(raw) : [];
+      return Array.isArray(requests) ? requests : [];
     } catch {
       return [];
     }
@@ -409,16 +680,17 @@ async function refreshOnline({ silent = false } = {}) {
 }
 
 function getAssetStats() {
-  const total = state.assets.length;
-  const active = state.assets.filter((asset) => asset.status === "active").length;
-  const maintenance = state.assets.filter((asset) => asset.status === "maintenance").length;
-  const worn = state.assets.filter((asset) => asset.status === "worn").length;
-  const value = state.assets.reduce((sum, asset) => sum + (Number(asset.value) || 0), 0);
+  const assets = getVisibleAssets();
+  const total = assets.length;
+  const active = assets.filter((asset) => asset.status === "active").length;
+  const maintenance = assets.filter((asset) => asset.status === "maintenance").length;
+  const worn = assets.filter((asset) => asset.status === "worn").length;
+  const value = assets.reduce((sum, asset) => sum + (Number(asset.value) || 0), 0);
   return { total, active, maintenance, worn, value };
 }
 
 function getRecentLogs(limit = 5) {
-  return state.assets
+  return getVisibleAssets()
     .flatMap((asset) => (Array.isArray(asset.logs) ? asset.logs : []).map((log) => ({ ...log, assetName: asset.name, assetId: asset.id })))
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, limit);
@@ -433,6 +705,7 @@ function renderSidebar() {
   const items = [
     ["overview", "总览", "grid"],
     ["offline", "线下资产", "box"],
+    ["allocation", "资源调配", "share"],
     ["online", "线上资产", "layers"],
   ];
   return `
@@ -461,6 +734,7 @@ function renderSidebar() {
         <div class="sidebar-footnote">
           <div class="footnote-line"><span>数据模式</span><span>本地存储</span></div>
           <div class="footnote-line"><span>线上连接</span><span>${statusDot(active)}${active ? "已接入" : "待配置"}</span></div>
+          <div class="footnote-line"><span>当前身份</span><span>${escapeHtml(state.access.actor?.role === "owner" ? "主账号" : "子账号")}</span></div>
           <div class="footnote-line"><span>版本</span><span>0.1.0</span></div>
         </div>
       </aside>
@@ -468,13 +742,15 @@ function renderSidebar() {
 }
 
 function renderTopbar() {
-  const titles = { overview: "总览", offline: "线下资产", online: "线上资产" };
+  const titles = { overview: "总览", offline: "线下资产", allocation: "资源调配", online: "线上资产" };
+  const roleLabel = state.access.actor?.role === "owner" ? "主账号" : "子账号";
+  const sourceLabel = state.accessSource === "host" ? "宿主权限" : "本地演示";
   return `
     <header class="topbar">
       <div class="crumbs"><span>资产工作台</span><span>/</span><strong>${titles[state.view]}</strong></div>
       <div class="topbar-actions">
-        <span class="mini-pill">${icon("shield", 13)} 本地数据</span>
-        <span class="avatar" aria-label="当前用户">AL</span>
+        <span class="mini-pill">${icon("shield", 13)} ${roleLabel} · ${sourceLabel}</span>
+        <span class="avatar" aria-label="当前用户">${escapeHtml(getActorName().slice(0, 2).toUpperCase())}</span>
       </div>
     </header>`;
 }
@@ -596,7 +872,7 @@ function renderOverview() {
 function matchesSearch(asset) {
   const query = state.search.trim().toLowerCase();
   if (!query) return true;
-  return [asset.name, asset.category, asset.location, asset.custodian, asset.notes]
+  return [asset.name, asset.category, asset.location, asset.custodian, asset.ownerName, ...getAssetAssigneeNames(asset), getAssetAllocationLabel(asset), asset.notes]
     .filter(Boolean)
     .some((value) => String(value).toLowerCase().includes(query));
 }
@@ -605,23 +881,25 @@ function renderAssetCard(asset, index) {
   return `
     <div class="bezel reveal ${index % 3 === 1 ? "delay-1" : index % 3 === 2 ? "delay-2" : ""}" data-action="view-asset" data-asset-id="${escapeHtml(asset.id)}" role="button" tabindex="0">
       <article class="card-core asset-card">
-        <div class="asset-topline"><span class="asset-category">${escapeHtml(asset.category || "未分类")}</span>${statusBadge(asset.status)}</div>
+        <div class="asset-topline"><span class="asset-category">${escapeHtml(asset.category || "未分类")}</span><span class="asset-scope">${escapeHtml(getAssetOwnershipType(asset) === "personal" ? "个人资产" : isCompanyPublic(asset) ? "公司公共" : "公司调配")}</span>${statusBadge(asset.status)}</div>
         <h2 class="asset-name">${escapeHtml(asset.name)}</h2>
         <div class="asset-location">${icon("mapPin", 13)} ${escapeHtml(asset.location || "未设置存放位置")}</div>
+        <div class="asset-assignment">${icon(getAssetOwnershipType(asset) === "personal" ? "user" : "share", 13)} ${escapeHtml(getAssetAllocationLabel(asset))}</div>
         <div class="asset-bottomline"><div><div class="asset-value-label">物品价值</div><div class="asset-value">${formatMoney(asset.value)}</div></div><div class="asset-date">购入<br />${formatDate(asset.purchaseDate)}</div></div>
       </article>
     </div>`;
 }
 
 function renderOffline() {
-  const filtered = state.assets
+  const visibleAssets = getVisibleAssets();
+  const filtered = visibleAssets
     .filter((asset) => state.filterStatus === "all" || asset.status === state.filterStatus)
     .filter(matchesSearch)
     .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
-  const countLabel = state.search || state.filterStatus !== "all" ? `显示 ${filtered.length} / ${state.assets.length} 件` : `${state.assets.length} 件资产`;
+  const countLabel = state.search || state.filterStatus !== "all" ? `显示 ${filtered.length} / ${visibleAssets.length} 件` : `${visibleAssets.length} 件资产`;
   return `
     <section class="view-heading reveal">
-      <div><span class="eyebrow">Physical assets</span><h1>线下资产</h1><p>实物名称、状态、价值和凭证统一记录；日志只增不减，维修保养有迹可循。</p></div>
+      <div><span class="eyebrow">Physical assets</span><h1>线下资产</h1><p>${hasPermission("viewAll") ? "公司全部实物资产都在这里；个人资产不会进入公司调配。" : "这里展示公司公共资源和你名下的资产；其他员工的私有或独占资产不可见。"}</p></div>
       <div class="heading-actions"><button class="primary-button" type="button" data-action="add-asset">新增实物资产 <span class="button-icon">${icon("plus", 14)}</span></button></div>
     </section>
     <div class="toolbar reveal delay-1">
@@ -629,7 +907,7 @@ function renderOffline() {
       <label class="sr-only" for="asset-status-filter">筛选状态</label><select class="filter-select" id="asset-status-filter" data-filter-status><option value="all" ${state.filterStatus === "all" ? "selected" : ""}>全部状态</option><option value="active" ${state.filterStatus === "active" ? "selected" : ""}>使用中</option><option value="maintenance" ${state.filterStatus === "maintenance" ? "selected" : ""}>维修中</option><option value="worn" ${state.filterStatus === "worn" ? "selected" : ""}>已损耗</option></select>
       <span class="mini-pill">${icon("box", 13)} ${countLabel}</span>
     </div>
-    ${filtered.length ? `<section class="asset-list">${filtered.map(renderAssetCard).join("")}</section>` : `<div class="bezel reveal delay-2"><div class="card-core empty-state"><div><strong>${state.assets.length ? "没有符合条件的资产" : "从第一件实物开始"}</strong><p>${state.assets.length ? "试试更换搜索词或状态筛选。" : "记录购入信息、凭证和后续维修日志，形成一条完整的资产轨迹。"}</p>${state.assets.length ? `<button class="secondary-button" type="button" data-action="clear-filter">清除筛选</button>` : `<button class="primary-button" type="button" data-action="add-asset">新增第一件资产 <span class="button-icon">${icon("plus", 14)}</span></button>`}</div></div></div>`}`;
+    ${filtered.length ? `<section class="asset-list">${filtered.map(renderAssetCard).join("")}</section>` : `<div class="bezel reveal delay-2"><div class="card-core empty-state"><div><strong>${visibleAssets.length ? "没有符合条件的资产" : "从第一件实物开始"}</strong><p>${visibleAssets.length ? "试试更换搜索词或状态筛选。" : "记录购入信息、凭证和后续维修日志，形成一条完整的资产轨迹。"}</p>${visibleAssets.length ? `<button class="secondary-button" type="button" data-action="clear-filter">清除筛选</button>` : `<button class="primary-button" type="button" data-action="add-asset">新增第一件资产 <span class="button-icon">${icon("plus", 14)}</span></button>`}</div></div></div>`}`;
 }
 
 function renderCategoryLinks(source) {
@@ -683,8 +961,87 @@ function renderOnline() {
     </div>`;
 }
 
+function getPendingAllocationRequest(assetId = "") {
+  return state.requests.find((request) => request.status === "pending" && (!assetId || request.assetId === assetId) && request.requesterId === getActorId());
+}
+
+function canManageAllocation(asset) {
+  return Boolean(asset && isCompanyAsset(asset) && hasPermission("manageAllocation"));
+}
+
+function canReturnAllocation(asset) {
+  return Boolean(asset && isCompanyAsset(asset) && hasPermission("returnOwnCompany") && getAssetAssigneeIds(asset).includes(getActorId()));
+}
+
+function canRequestAllocation(asset) {
+  return Boolean(
+    asset &&
+      isCompanyAsset(asset) &&
+      isCompanyPublic(asset) &&
+      asset.status !== "worn" &&
+      hasPermission("requestAllocation") &&
+      !getPendingAllocationRequest(asset.id),
+  );
+}
+
+function renderAllocationActions(asset, compact = false) {
+  if (!isCompanyAsset(asset)) return `<span class="allocation-locked">个人资产不可调配</span>`;
+  if (canManageAllocation(asset)) return `<button class="small-button ${compact ? "" : "is-primary"}" type="button" data-action="manage-allocation" data-asset-id="${escapeHtml(asset.id)}">${icon("share", 13)} 调整使用人</button>`;
+  if (canReturnAllocation(asset)) return `<button class="small-button" type="button" data-action="return-allocation" data-asset-id="${escapeHtml(asset.id)}">${icon("arrow", 13)} 归还公共</button>`;
+  if (getPendingAllocationRequest(asset.id)) return `<button class="small-button" type="button" disabled>申请审批中</button>`;
+  if (canRequestAllocation(asset)) return `<button class="small-button is-primary" type="button" data-action="request-allocation" data-asset-id="${escapeHtml(asset.id)}">申请使用 ${icon("arrowUpRight", 13)}</button>`;
+  return `<span class="allocation-locked">${isCompanyPublic(asset) ? "等待主账号分配" : "当前由其他员工使用"}</span>`;
+}
+
+function renderAllocationRequests() {
+  const requests = (hasPermission("approveRequests")
+    ? state.requests.filter((request) => request.status === "pending")
+    : state.requests.filter((request) => request.requesterId === getActorId())
+  ).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  if (!requests.length) {
+    return `<div class="empty-state allocation-empty"><div><strong>${hasPermission("approveRequests") ? "暂无待审批申请" : "还没有申请记录"}</strong><p>${hasPermission("approveRequests") ? "员工申请公司公共资源后，会在这里等待你的处理。" : "在公司公共资源卡片上点击“申请使用”，提交后等待主账号审批。"}</p></div></div>`;
+  }
+  return `<div class="request-list">${requests
+    .map((request) => {
+      const asset = state.assets.find((item) => item.id === request.assetId);
+      const ownerActions = hasPermission("approveRequests") && request.status === "pending"
+        ? `<div class="request-actions"><button class="small-button is-primary" type="button" data-action="approve-request" data-request-id="${escapeHtml(request.id)}">同意</button><button class="small-button" type="button" data-action="reject-request" data-request-id="${escapeHtml(request.id)}">拒绝</button></div>`
+        : requestStatusBadge(request.status);
+      return `<div class="request-row"><div class="request-mark">${icon("users", 15)}</div><div class="request-copy"><strong>${escapeHtml(request.assetName)}</strong><span>${escapeHtml(request.requesterName)} · ${formatDateTime(request.createdAt)}${asset ? ` · ${escapeHtml(getAssetAllocationLabel(asset))}` : " · 资产记录不存在"}</span></div><div class="request-side">${ownerActions}</div></div>`;
+    })
+    .join("")}</div>`;
+}
+
+function renderAllocationAssetRow(asset) {
+  return `<div class="allocation-row"><div class="allocation-row-main"><button class="allocation-asset-link" type="button" data-action="view-asset" data-asset-id="${escapeHtml(asset.id)}">${escapeHtml(asset.name)} ${icon("arrowUpRight", 12)}</button><span>${escapeHtml(getAssetAllocationDetail(asset))} · ${escapeHtml(STATUS_LABELS[asset.status] || "未标记状态")}</span></div><div class="allocation-row-side">${renderAllocationActions(asset, true)}</div></div>`;
+}
+
+function renderAllocation() {
+  const visibleAssets = getVisibleAssets();
+  const companyAssets = visibleAssets.filter(isCompanyAsset).sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
+  const publicAssets = companyAssets.filter(isCompanyPublic);
+  const sharedAssets = companyAssets.filter((asset) => getAssetAssigneeIds(asset).length > 1);
+  const pendingRequests = state.requests.filter((request) => request.status === "pending");
+  const ownerView = hasPermission("approveRequests");
+  return `
+    <section class="view-heading reveal">
+      <div><span class="eyebrow">Ownership & allocation</span><h1>资源调配</h1><p>${ownerView ? "主账号可查看全部资产、审批员工申请并调整公司资产使用人；个人资产始终不参与调配。" : "子账号可查看公司公共资源和自己名下资产；申请使用或归还公司资产都留在这条记录里。"}</p></div>
+      <div class="heading-actions"><span class="mini-pill">${icon(ownerView ? "shield" : "users", 13)} ${ownerView ? "全量视图" : "本人视图"}</span></div>
+    </section>
+    <section class="metric-grid">
+      ${renderMetric("公司资产", companyAssets.length, "可进入公共资源池", "box", "is-forest", "delay-1")}
+      ${renderMetric("公共资源", publicAssets.length, "等待员工申请使用", "layers", "is-mint", "delay-2")}
+      ${renderMetric("共享资产", sharedAssets.length, "多人共同使用中", "share", "is-sand", "delay-3")}
+      ${renderMetric(ownerView ? "待处理申请" : "我的申请", ownerView ? pendingRequests.length : state.requests.filter((request) => request.requesterId === getActorId() && request.status === "pending").length, ownerView ? "需要主账号审批" : "等待主账号审批", "clock", "is-rose", "delay-1")}
+    </section>
+    <section class="allocation-layout">
+      <div class="bezel reveal delay-2"><section class="card-core allocation-panel"><div class="section-topline"><div><h2 class="section-title">${ownerView ? "员工申请" : "我的申请"}</h2><p class="section-description">${ownerView ? "同意后会把申请人加入该公司资产的使用人列表。" : "申请只针对公司公共资源，审批结果由主账号决定。"}</p></div>${icon("users", 18)}</div>${renderAllocationRequests()}</section></div>
+      <div class="bezel reveal delay-3"><section class="card-core allocation-panel"><div class="section-topline"><div><h2 class="section-title">公司资产池</h2><p class="section-description">${ownerView ? "选择多人即可形成共享使用；取消全部选择即回到公司公共。" : "你只能操作自己名下的公司资产，不能调配个人资产。"}</p></div>${icon("share", 18)}</div>${companyAssets.length ? `<div class="allocation-list">${companyAssets.map(renderAllocationAssetRow).join("")}</div>` : `<div class="empty-state allocation-empty"><div><strong>暂无可见的公司资产</strong><p>个人资产不显示在公司资产池中。</p></div></div>`}</section></div>
+    </section>`;
+}
+
 function renderApp() {
-  const view = state.view === "offline" ? renderOffline() : state.view === "online" ? renderOnline() : renderOverview();
+  const view = state.view === "offline" ? renderOffline() : state.view === "allocation" ? renderAllocation() : state.view === "online" ? renderOnline() : renderOverview();
   const app = document.querySelector("#app");
   app.className = "";
   app.innerHTML = `<div class="app-frame">${renderSidebar()}<div class="main-area">${renderTopbar()}${view}</div></div>`;
@@ -783,11 +1140,28 @@ function renderDraftPreviews() {
     .join("");
 }
 
+function renderAssignmentField(asset, ownershipType = "company", selectedIds = null) {
+  if (ownershipType === "personal") {
+    const ownerName = asset?.ownerName || getActorName();
+    return `<label>资产调配范围</label><div class="allocation-readonly"><span class="asset-scope">个人资产</span><strong>${escapeHtml(ownerName)}</strong></div><p class="field-help">个人手机等资产只归个人所有，即使主账号可见，也不能分配给其他员工。</p>`;
+  }
+  const currentIds = selectedIds || getAssetAssigneeIds(asset);
+  if (!hasPermission("manageAllocation")) {
+    return `<label>公司资产使用人</label><div class="allocation-readonly"><span class="asset-scope">${currentIds.length ? "已调配" : "公司公共"}</span><strong>${escapeHtml(currentIds.length ? getAssetAssigneeNames({ ...asset, assigneeIds: currentIds }).join("、") : "公司公共资源")}</strong></div><p class="field-help">子账号不能在编辑表单中调配资产；可在资源调配中申请或归还自己名下的公司资产。</p>`;
+  }
+  const members = getAssignableMembers();
+  const knownIds = new Set(members.map((member) => member.id));
+  const legacyMembers = currentIds.filter((id) => !knownIds.has(id)).map((id) => ({ id, name: getMemberName(id, "未知成员"), role: "member" }));
+  const options = [...members, ...legacyMembers];
+  return `<label>公司资产使用人 <span>可多选</span></label><div class="member-checklist">${options.length ? options.map((member) => `<label class="member-option"><input type="checkbox" name="assigneeId" value="${escapeHtml(member.id)}" ${currentIds.includes(member.id) ? "checked" : ""} /><span><strong>${escapeHtml(member.name)}</strong><small>${member.role === "owner" ? "主账号" : "子账号"}</small></span></label>`).join("") : `<span class="field-help">宿主尚未返回员工列表，保存后默认进入公司公共资源。</span>`}</div><p class="field-help">不勾选任何人 = 公司公共资源；勾选多人 = 共享使用。只有公司资产可以调配。</p>`;
+}
+
 function openAssetModal(assetId = "") {
   closeModal();
   const asset = state.assets.find((item) => item.id === assetId);
-  activeDraft = { editingId: asset?.id || "", files: [], previewUrls: [] };
+  activeDraft = { editingId: asset?.id || "", files: [], previewUrls: [], sourceAsset: asset || null };
   const editing = Boolean(asset);
+  const ownershipType = getAssetOwnershipType(asset);
   const content = `
     <div class="modal-header"><div><span class="eyebrow">${editing ? "Edit asset" : "New asset"}</span><h2>${editing ? "编辑实物资产" : "新增实物资产"}</h2><p>${editing ? "更新基础信息会留下新的更新日志。" : "先记录基础信息，再持续补充不可删除的物品日志。"}</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("close", 16)}</button></div>
     <form id="asset-form">
@@ -795,11 +1169,13 @@ function openAssetModal(assetId = "") {
         <div class="field is-wide"><label for="asset-name">实物名称<span>*</span></label><input id="asset-name" name="name" required maxlength="120" value="${escapeHtml(valueOfAsset(asset, "name"))}" placeholder="例如：MacBook Pro 14" /></div>
         <div class="field"><label for="asset-category">资产分类</label><input id="asset-category" name="category" maxlength="60" value="${escapeHtml(valueOfAsset(asset, "category"))}" placeholder="例如：办公设备" /></div>
         <div class="field"><label for="asset-status">物品状态</label><select id="asset-status" name="status"><option value="active" ${valueOfAsset(asset, "status", "active") === "active" ? "selected" : ""}>使用中</option><option value="maintenance" ${valueOfAsset(asset, "status") === "maintenance" ? "selected" : ""}>维修中</option><option value="worn" ${valueOfAsset(asset, "status") === "worn" ? "selected" : ""}>已损耗</option></select></div>
+        <div class="field"><label for="asset-ownership">产权归属</label><select id="asset-ownership" name="ownershipType" ${editing ? "disabled" : ""}><option value="company" ${ownershipType === "company" ? "selected" : ""}>公司资产</option><option value="personal" ${ownershipType === "personal" ? "selected" : ""}>个人资产</option></select>${editing ? `<p class="field-help">资产归属类型创建后保持不变；主账号也不能调配个人资产。</p>` : ""}</div>
         <div class="field"><label for="asset-purchase-date">购入时间</label><input id="asset-purchase-date" name="purchaseDate" type="date" value="${escapeHtml(valueOfAsset(asset, "purchaseDate"))}" /></div>
         <div class="field"><label for="asset-exit-date">退出时间</label><input id="asset-exit-date" name="exitDate" type="date" value="${escapeHtml(valueOfAsset(asset, "exitDate"))}" /></div>
         <div class="field"><label for="asset-value">物品价值（人民币）</label><input id="asset-value" name="value" type="number" min="0" step="0.01" value="${escapeHtml(valueOfAsset(asset, "value"))}" placeholder="0.00" /></div>
         <div class="field"><label for="asset-location">存放位置</label><input id="asset-location" name="location" maxlength="120" value="${escapeHtml(valueOfAsset(asset, "location"))}" placeholder="例如：A 区 · 3 层 · 03 号柜" /></div>
-        <div class="field"><label for="asset-custodian">使用人 / 保管人</label><input id="asset-custodian" name="custodian" maxlength="80" value="${escapeHtml(valueOfAsset(asset, "custodian"))}" placeholder="例如：张三" /></div>
+        <div class="field"><label for="asset-custodian">保管人备注</label><input id="asset-custodian" name="custodian" maxlength="80" value="${escapeHtml(valueOfAsset(asset, "custodian", getAssetAssigneeNames(asset).join("、")))}" placeholder="例如：机房值班组" /></div>
+        <div class="field is-wide" id="asset-allocation-field">${renderAssignmentField(asset, ownershipType)}</div>
         <div class="field is-wide"><label for="asset-certificate-url">关联文件库链接</label><input id="asset-certificate-url" name="certificateUrl" type="url" value="${escapeHtml(valueOfAsset(asset, "certificateUrl"))}" placeholder="可选：发票、保修卡或说明书在文件库中的链接" /></div>
         <div class="field is-wide"><label>上传凭证与图片</label><label class="upload-zone" for="asset-files"><input id="asset-files" name="files" type="file" accept="image/*,.pdf,application/pdf" multiple /><span class="upload-icon">${icon("image", 17)}</span><span class="upload-title">拖入或选择物品实拍、发票、保修卡、说明书</span><span class="upload-hint">图片或 PDF · 保存资产时尝试同步到线上文件库，失败仍保留本地副本</span></label>${renderExistingAttachments(asset)}<div id="file-preview-list" class="file-preview-list"></div></div>
         <div class="field is-wide"><div class="ai-callout"><div class="ai-callout-copy">${icon("spark", 17)}<div><strong>AI 图片识别</strong><p>识别图片中的名称、分类、购入日期和金额，结果会先回填为可编辑草稿。</p></div></div><button class="small-button" type="button" data-action="run-ai">开始识别 ${icon("arrow", 13)}</button></div></div>
@@ -809,6 +1185,14 @@ function openAssetModal(assetId = "") {
     </form>`;
   const modal = modalMarkup(content);
   modal.querySelector("#asset-name")?.focus();
+}
+
+function syncAssignmentField() {
+  const field = document.querySelector("#asset-allocation-field");
+  const ownershipSelect = document.querySelector("#asset-ownership");
+  if (!field || !ownershipSelect) return;
+  const selectedIds = Array.from(document.querySelectorAll('input[name="assigneeId"]:checked')).map((input) => input.value);
+  field.innerHTML = renderAssignmentField(activeDraft?.sourceAsset, ownershipSelect.value, selectedIds);
 }
 
 function classifyAttachment(file) {
@@ -936,6 +1320,12 @@ async function saveAsset(event) {
   const existing = state.assets.find((asset) => asset.id === activeDraft?.editingId);
   const id = existing?.id || uid("asset");
   const timestamp = nowIso();
+  const ownershipType = existing ? getAssetOwnershipType(existing) : String(formData.get("ownershipType") || "company") === "personal" ? "personal" : "company";
+  const selectedAssigneeIds = formData.getAll("assigneeId").map((value) => String(value).trim()).filter(Boolean);
+  const assigneeIds = ownershipType === "personal" ? [] : hasPermission("manageAllocation") ? [...new Set(selectedAssigneeIds)] : getAssetAssigneeIds(existing);
+  const assigneeNames = assigneeIds.map((memberId) => getMemberName(memberId, "未知成员"));
+  const ownerId = ownershipType === "personal" ? existing?.ownerId || getActorId() : null;
+  const ownerName = ownershipType === "personal" ? existing?.ownerName || getActorName() : "";
   const files = activeDraft?.files || [];
   for (const file of files) {
     if (file.size > MAX_ATTACHMENT_BYTES) {
@@ -974,7 +1364,7 @@ async function saveAsset(event) {
     const logType = existing ? "update" : "create";
     const logs = Array.isArray(existing?.logs) ? [...existing.logs] : [];
     logs.push({ id: uid("log"), type: logType, content: existing ? "更新资产基础信息" : "创建资产记录", operator: getCurrentOperator(), createdAt: timestamp });
-    const nextAsset = {
+    const nextAsset = normalizeAsset({
       id,
       name: name.slice(0, 120),
       category: String(formData.get("category") || "").trim().slice(0, 60) || "未分类",
@@ -985,13 +1375,18 @@ async function saveAsset(event) {
       currency: "CNY",
       location: String(formData.get("location") || "").trim().slice(0, 120),
       custodian: String(formData.get("custodian") || "").trim().slice(0, 80),
+      ownershipType,
+      ownerId,
+      ownerName,
+      assigneeIds,
+      assigneeNames,
       certificateUrl,
       notes: String(formData.get("notes") || "").trim().slice(0, 1000),
       attachments,
       logs,
       createdAt: existing?.createdAt || timestamp,
       updatedAt: timestamp,
-    };
+    });
     await repository.putAsset(nextAsset);
     state.assets = [...state.assets.filter((asset) => asset.id !== id), nextAsset];
     closeModal();
@@ -1002,6 +1397,169 @@ async function saveAsset(event) {
   } catch (error) {
     setFormMessage("asset-form-message", `保存失败：${error.message || "本地存储异常"}`, "error");
     showToast("资产保存失败", "error");
+  }
+}
+
+function buildAllocationChange(asset, assigneeIds, logContent) {
+  const nextIds = [...new Set(assigneeIds.map((id) => String(id).trim()).filter(Boolean))];
+  const nextNames = nextIds.map((memberId) => getMemberName(memberId, "未知成员"));
+  return normalizeAsset({
+    ...asset,
+    assigneeIds: nextIds,
+    assigneeNames: nextNames,
+    custodian: nextNames.join("、"),
+    updatedAt: nowIso(),
+    allocationUpdatedAt: nowIso(),
+    allocationUpdatedBy: getActorId(),
+    logs: [
+      ...(Array.isArray(asset.logs) ? asset.logs : []),
+      { id: uid("log"), type: "usage", content: logContent, operator: getCurrentOperator(), createdAt: nowIso() },
+    ],
+  });
+}
+
+async function settleAllocationRequests(assetId, assigneeIds) {
+  const targetIds = new Set(assigneeIds);
+  const pending = state.requests.filter((request) => request.assetId === assetId && request.status === "pending" && targetIds.has(request.requesterId));
+  for (const request of pending) {
+    const nextRequest = normalizeRequest({
+      ...request,
+      status: "approved",
+      reviewedAt: nowIso(),
+      reviewerId: getActorId(),
+      reviewerName: getActorName(),
+    });
+    await repository.putAllocationRequest(nextRequest);
+    state.requests = state.requests.map((item) => (item.id === nextRequest.id ? nextRequest : item));
+  }
+}
+
+function openAllocationModal(assetId) {
+  const asset = state.assets.find((item) => item.id === assetId);
+  if (!asset || !canManageAllocation(asset)) {
+    showToast("只有主账号可以调整公司资产使用人。", "error");
+    return;
+  }
+  closeModal();
+  const ids = getAssetAssigneeIds(asset);
+  const content = `
+    <div class="modal-header"><div><span class="eyebrow">Allocation control</span><h2>调整资产使用人</h2><p>${escapeHtml(asset.name)} · ${escapeHtml(getAssetAllocationDetail(asset))}</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("close", 16)}</button></div>
+    <form id="allocation-form" data-asset-id="${escapeHtml(asset.id)}">
+      <div class="allocation-modal-note">${icon("shield", 15)} 只有公司资产可以调配。取消全部勾选会将资产放回公司公共资源；勾选多人表示共享使用。</div>
+      <div class="field" id="allocation-modal-field">${renderAssignmentField(asset, "company", ids)}</div>
+      <div class="modal-actions"><span class="form-message" id="allocation-form-message"></span><div class="modal-actions-right"><button class="secondary-button" type="button" data-action="close-modal">取消</button><button class="primary-button" type="submit">保存调配 ${icon("check", 14)}</button></div></div>
+    </form>`;
+  modalMarkup(content, true);
+}
+
+async function saveAllocation(event) {
+  event.preventDefault();
+  const form = event.target;
+  const asset = state.assets.find((item) => item.id === form.dataset.assetId);
+  if (!asset || !canManageAllocation(asset)) {
+    setFormMessage("allocation-form-message", "当前账号没有调整这件资产的权限。", "error");
+    return;
+  }
+  const selectedIds = [...new Set(formDataValues(form, "assigneeId"))];
+  const allowedIds = new Set([...getAssignableMembers().map((member) => member.id), ...getAssetAssigneeIds(asset)]);
+  if (selectedIds.some((id) => !allowedIds.has(id))) {
+    setFormMessage("allocation-form-message", "使用人列表中包含当前宿主未返回的成员。", "error");
+    return;
+  }
+  try {
+    await authorizeHost("manageAllocation", asset, { targetUserIds: selectedIds });
+    const names = selectedIds.map((memberId) => getMemberName(memberId, "未知成员"));
+    const allocationText = names.length ? `主账号将资产调配给：${names.join("、")}` : "主账号将资产归还公司公共资源";
+    const nextAsset = buildAllocationChange(asset, selectedIds, allocationText);
+    await repository.putAsset(nextAsset);
+    state.assets = state.assets.map((item) => (item.id === asset.id ? nextAsset : item));
+    await settleAllocationRequests(asset.id, selectedIds);
+    closeModal();
+    render();
+    showToast(names.length ? `已分配给 ${names.join("、")}` : "资产已归还公司公共资源");
+  } catch (error) {
+    setFormMessage("allocation-form-message", `调配失败：${error.message || "本地存储异常"}`, "error");
+  }
+}
+
+function formDataValues(form, name) {
+  return new FormData(form).getAll(name).map((value) => String(value).trim()).filter(Boolean);
+}
+
+async function returnAllocation(assetId) {
+  const asset = state.assets.find((item) => item.id === assetId);
+  if (!asset || !canReturnAllocation(asset)) {
+    showToast("只能归还自己名下的公司资产。", "error");
+    return;
+  }
+  const nextIds = getAssetAssigneeIds(asset).filter((id) => id !== getActorId());
+  try {
+    await authorizeHost("returnOwnCompany", asset, { targetUserIds: nextIds });
+    const nextAsset = buildAllocationChange(asset, nextIds, nextIds.length ? `${getActorName()}退出共享，当前使用人：${getAssetAssigneeNames({ ...asset, assigneeIds: nextIds }).join("、")}` : `${getActorName()}将资产归还公司公共资源`);
+    await repository.putAsset(nextAsset);
+    state.assets = state.assets.map((item) => (item.id === asset.id ? nextAsset : item));
+    closeModal();
+    render();
+    showToast(nextIds.length ? "已退出共享，资产仍由其他员工使用" : "已归还公司公共资源");
+  } catch (error) {
+    showToast(`归还失败：${error.message || "宿主权限或本地存储异常"}`, "error");
+  }
+}
+
+async function requestAllocation(assetId) {
+  const asset = state.assets.find((item) => item.id === assetId);
+  if (!asset || !canRequestAllocation(asset)) {
+    showToast("当前资产不可申请，或你已经提交过申请。", "error");
+    return;
+  }
+  try {
+    await authorizeHost("requestAllocation", asset, { targetUserIds: [getActorId()] });
+    const request = normalizeRequest({
+      id: uid("request"),
+      assetId: asset.id,
+      assetName: asset.name,
+      requesterId: getActorId(),
+      requesterName: getActorName(),
+      status: "pending",
+      note: "申请使用公司公共资源",
+      createdAt: nowIso(),
+    });
+    await repository.putAllocationRequest(request);
+    state.requests = [...state.requests, request];
+    closeModal();
+    render();
+    showToast("申请已提交，等待主账号审批");
+  } catch (error) {
+    showToast(`申请失败：${error.message || "宿主权限或本地存储异常"}`, "error");
+  }
+}
+
+async function reviewAllocationRequest(requestId, decision) {
+  const request = state.requests.find((item) => item.id === requestId);
+  if (!request || !hasPermission("approveRequests") || request.status !== "pending") {
+    showToast("当前账号没有处理这条申请的权限。", "error");
+    return;
+  }
+  const asset = state.assets.find((item) => item.id === request.assetId);
+  if (decision === "approve" && (!asset || !isCompanyAsset(asset))) {
+    showToast("原资产已不存在或不是公司资产，无法同意申请。", "error");
+    return;
+  }
+  try {
+    if (asset) await authorizeHost(`${decision}AllocationRequest`, asset, { requestId, targetUserIds: decision === "approve" ? [...new Set([...getAssetAssigneeIds(asset), request.requesterId])] : [] });
+    if (decision === "approve") {
+      const nextIds = [...new Set([...getAssetAssigneeIds(asset), request.requesterId])];
+      const nextAsset = buildAllocationChange(asset, nextIds, `主账号同意 ${request.requesterName} 使用资产${nextIds.length > 1 ? "，现为共享使用" : ""}`);
+      await repository.putAsset(nextAsset);
+      state.assets = state.assets.map((item) => (item.id === asset.id ? nextAsset : item));
+    }
+    const nextRequest = normalizeRequest({ ...request, status: decision === "approve" ? "approved" : "rejected", reviewedAt: nowIso(), reviewerId: getActorId(), reviewerName: getActorName() });
+    await repository.putAllocationRequest(nextRequest);
+    state.requests = state.requests.map((item) => (item.id === nextRequest.id ? nextRequest : item));
+    render();
+    showToast(decision === "approve" ? `已同意 ${request.requesterName} 使用 ${request.assetName}` : `已拒绝 ${request.requesterName} 的申请`);
+  } catch (error) {
+    showToast(`处理申请失败：${error.message || "宿主权限或本地存储异常"}`, "error");
   }
 }
 
@@ -1074,14 +1632,15 @@ function renderLogs(asset) {
 function openDetailModal(assetId) {
   closeModal();
   const asset = state.assets.find((item) => item.id === assetId);
-  if (!asset) {
-    showToast("找不到这件资产", "error");
+  if (!asset || !canViewAsset(asset)) {
+    showToast("当前账号无权查看这件资产。", "error");
     return;
   }
   const content = `
     <div class="modal-header"><div><span class="eyebrow">Asset detail</span><h2>${escapeHtml(asset.name)}</h2><p>${escapeHtml(asset.category || "未分类")} · 最后更新 ${formatDateTime(asset.updatedAt || asset.createdAt)}</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("close", 16)}</button></div>
     <div class="detail-summary"><div class="detail-stat"><div class="detail-stat-label">当前状态</div><div class="detail-stat-value">${statusBadge(asset.status)}</div></div><div class="detail-stat"><div class="detail-stat-label">物品价值</div><div class="detail-stat-value">${formatMoney(asset.value)}</div></div><div class="detail-stat"><div class="detail-stat-label">购入时间</div><div class="detail-stat-value">${formatDate(asset.purchaseDate)}</div></div><div class="detail-stat"><div class="detail-stat-label">退出时间</div><div class="detail-stat-value">${formatDate(asset.exitDate)}</div></div></div>
-    <div class="detail-body-grid"><section class="detail-section"><h3>资产信息</h3><p>${icon("mapPin", 12)} ${escapeHtml(asset.location || "未设置存放位置")}</p><p>${icon("user", 12)} ${escapeHtml(asset.custodian || "未设置使用人")}</p><p>${escapeHtml(asset.notes || "暂无备注")}</p><div class="modal-divider"></div><h3>关联凭证</h3>${renderAttachmentRows(asset)}</section><section class="detail-section"><div class="detail-topline"><h3>物品日志</h3><span class="mini-pill">${icon("shield", 12)} 只增不删</span></div>${renderLogs(asset)}<form class="log-form" id="log-form" data-asset-id="${escapeHtml(asset.id)}"><div class="log-form-row"><select name="type" aria-label="日志类型"><option value="maintenance">维修保养</option><option value="usage">使用记录</option><option value="purchase">购入记录</option><option value="exit">退出记录</option><option value="other">其他日志</option></select><input name="content" required maxlength="500" placeholder="写下本次维修、保养或使用信息" /><button class="small-button is-primary" type="submit">追加 ${icon("plus", 12)}</button></div><input name="cost" type="number" min="0" step="0.01" placeholder="本次费用（可选）" /></form></section></div>
+    <div class="detail-allocation"><div><span class="eyebrow">Ownership</span><strong>${escapeHtml(getAssetAllocationLabel(asset))}</strong><p>${escapeHtml(getAssetAllocationDetail(asset))}</p></div><div class="detail-allocation-actions">${renderAllocationActions(asset)}</div></div>
+    <div class="detail-body-grid"><section class="detail-section"><h3>资产信息</h3><p>${icon("mapPin", 12)} ${escapeHtml(asset.location || "未设置存放位置")}</p><p>${icon("user", 12)} ${escapeHtml(asset.custodian || "暂无保管备注")}</p><p>${escapeHtml(asset.notes || "暂无备注")}</p><div class="modal-divider"></div><h3>关联凭证</h3>${renderAttachmentRows(asset)}</section><section class="detail-section"><div class="detail-topline"><h3>物品日志</h3><span class="mini-pill">${icon("shield", 12)} 只增不删</span></div>${renderLogs(asset)}<form class="log-form" id="log-form" data-asset-id="${escapeHtml(asset.id)}"><div class="log-form-row"><select name="type" aria-label="日志类型"><option value="maintenance">维修保养</option><option value="usage">使用记录</option><option value="purchase">购入记录</option><option value="exit">退出记录</option><option value="other">其他日志</option></select><input name="content" required maxlength="500" placeholder="写下本次维修、保养或使用信息" /><button class="small-button is-primary" type="submit">追加 ${icon("plus", 12)}</button></div><input name="cost" type="number" min="0" step="0.01" placeholder="本次费用（可选）" /></form></section></div>
     <div class="modal-actions"><span class="form-message" id="detail-form-message">历史日志没有删除或修改入口。</span><div class="modal-actions-right"><button class="secondary-button" type="button" data-action="edit-asset" data-asset-id="${escapeHtml(asset.id)}">编辑资产 ${icon("arrowUpRight", 13)}</button><button class="primary-button" type="button" data-action="close-modal">完成 <span class="button-icon">${icon("check", 14)}</span></button></div></div>`;
   modalMarkup(content, true);
 }
@@ -1190,6 +1749,15 @@ function handleAppClick(event) {
   const actionTarget = event.target.closest("[data-action]");
   if (!actionTarget) return;
   const { action } = actionTarget.dataset;
+  if (["manage-allocation", "return-allocation", "request-allocation", "approve-request", "reject-request"].includes(action)) {
+    event.stopPropagation();
+    if (action === "manage-allocation") openAllocationModal(actionTarget.dataset.assetId);
+    if (action === "return-allocation") returnAllocation(actionTarget.dataset.assetId);
+    if (action === "request-allocation") requestAllocation(actionTarget.dataset.assetId);
+    if (action === "approve-request") reviewAllocationRequest(actionTarget.dataset.requestId, "approve");
+    if (action === "reject-request") reviewAllocationRequest(actionTarget.dataset.requestId, "reject");
+    return;
+  }
   if (action === "add-asset") openAssetModal();
   if (action === "view-asset") openDetailModal(actionTarget.dataset.assetId);
   if (action === "edit-asset") {
@@ -1208,6 +1776,11 @@ function handleDocumentClick(event) {
   if (action === "close-modal") closeModal();
   if (action === "run-ai") runAiExtraction();
   if (action === "open-attachment") openAttachment(target.dataset.assetId, target.dataset.attachmentId);
+  if (action === "manage-allocation") openAllocationModal(target.dataset.assetId);
+  if (action === "return-allocation") returnAllocation(target.dataset.assetId);
+  if (action === "request-allocation") requestAllocation(target.dataset.assetId);
+  if (action === "approve-request") reviewAllocationRequest(target.dataset.requestId, "approve");
+  if (action === "reject-request") reviewAllocationRequest(target.dataset.requestId, "reject");
   if (action === "edit-asset") {
     closeModal();
     window.setTimeout(() => openAssetModal(target.dataset.assetId), 370);
@@ -1224,6 +1797,7 @@ function handleChange(event) {
     activeDraft.files = selected;
     renderDraftPreviews();
   }
+  if (event.target.id === "asset-ownership") syncAssignmentField();
 }
 
 function handleSubmit(event) {
@@ -1236,6 +1810,7 @@ function handleSubmit(event) {
   }
   if (event.target.id === "online-config-form") saveOnlineConfig(event);
   if (event.target.id === "asset-form") saveAsset(event);
+  if (event.target.id === "allocation-form") saveAllocation(event);
   if (event.target.id === "log-form") addLog(event);
 }
 
@@ -1251,10 +1826,15 @@ function handleKeydown(event) {
 async function boot() {
   repository = new LocalRepository();
   try {
-    state.assets = await repository.listAssets();
+    const access = await loadAccessContext();
+    state.access = access.context;
+    state.accessSource = access.source;
+    state.assets = (await repository.listAssets()).map(normalizeAsset);
+    state.requests = (await repository.listAllocationRequests()).map(normalizeRequest);
     state.online = mergeStoredOnline(await repository.getSetting("online"));
   } catch (error) {
     state.assets = [];
+    state.requests = [];
     state.online = cloneOnline(DEFAULT_ONLINE);
     showToast(`本地数据读取失败：${error.message || "存储不可用"}`, "error");
   }
@@ -1272,7 +1852,12 @@ document.addEventListener("keydown", handleKeydown);
 window.assetLedgerApp = {
   refreshOnline,
   openAsset: openAssetModal,
-  getState: () => ({ assets: state.assets.map((asset) => ({ ...asset, logs: [...(asset.logs || [])], attachments: [...(asset.attachments || [])] })), online: cloneOnline(state.online) }),
+  getState: () => ({
+    access: cloneAccess(state.access),
+    assets: getVisibleAssets().map((asset) => ({ ...asset, logs: [...(asset.logs || [])], attachments: [...(asset.attachments || [])] })),
+    requests: state.requests.filter((request) => hasPermission("approveRequests") || request.requesterId === getActorId()).map((request) => ({ ...request })),
+    online: cloneOnline(state.online),
+  }),
 };
 
 boot();
