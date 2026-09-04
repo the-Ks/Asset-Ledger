@@ -21,6 +21,37 @@ const STATUS_CLASSES = {
   maintenance: "is-maintenance",
 };
 
+const STATUS_FILTER_OPTIONS = [
+  { value: "all", label: "全部状态" },
+  { value: "active", label: "使用中" },
+  { value: "maintenance", label: "维修中" },
+  { value: "worn", label: "已损耗" },
+];
+
+const ALLOCATION_SCOPE_OPTIONS = [
+  { value: "all", label: "全部使用关系" },
+  { value: "public", label: "公司公共" },
+  { value: "assigned", label: "已分配" },
+  { value: "shared", label: "多人共享" },
+];
+
+const FILTER_OPTIONS = {
+  filterStatus: STATUS_FILTER_OPTIONS,
+  allocationStatus: STATUS_FILTER_OPTIONS,
+  allocationScope: ALLOCATION_SCOPE_OPTIONS,
+};
+
+const OWNERSHIP_OPTIONS = [
+  { value: "company", label: "公司资产", description: "可进入公共资源池调配", icon: "box" },
+  { value: "personal", label: "个人资产", description: "仅归本人，不参与调配", icon: "user" },
+];
+
+const ASSET_STATUS_OPTIONS = [
+  { value: "active", label: "使用中", description: "当前正常使用", icon: "check" },
+  { value: "maintenance", label: "维修中", description: "正在维修或保养", icon: "wrench" },
+  { value: "worn", label: "已损耗", description: "已退出使用", icon: "layers" },
+];
+
 const LOG_LABELS = {
   create: "创建记录",
   update: "更新信息",
@@ -62,7 +93,6 @@ const ICON_PATHS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M5 12h13M13 6l6 6-6 6"/>',
   arrowUpRight: '<path d="M5 19 19 5M9 5h10v10"/>',
-  settings: '<path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3.1 1.3v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3.1-1.3l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1A1.8 1.8 0 0 0 4.3 12H4a1.8 1.8 0 0 1 0-3.6h.3a1.8 1.8 0 0 0 1.3-3.1l-.1-.1A1.8 1.8 0 0 1 8 2.7l.1.1a1.8 1.8 0 0 0 3.1-1.3v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3.1 1.3l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 1.3 3.1h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-1.3 3.1Z"/>',
   search: '<circle cx="10.8" cy="10.8" r="6.6"/><path d="m16 16 4.5 4.5"/>',
   refresh: '<path d="M20 11a8 8 0 0 0-13.7-4.9L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 13.7 4.9l2.3-2.4M20 20v-4.5h-4.5"/>',
   mapPin: '<path d="M19 10c0 5-7 10-7 10S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.3"/>',
@@ -123,6 +153,9 @@ const state = {
   requests: [],
   search: "",
   filterStatus: "all",
+  allocationSearch: "",
+  allocationStatus: "all",
+  allocationScope: "all",
 };
 
 let repository;
@@ -689,6 +722,49 @@ function getAssetStats() {
   return { total, active, maintenance, worn, value };
 }
 
+const METRIC_BREAKDOWN_CONFIG = {
+  total: { title: "资产分类", description: "按分类查看当前可见资产数量。", summary: (data) => `${data.assets.length} 件` },
+  active: { title: "使用中分类", description: "只统计当前处于使用中的资产。", summary: (data) => `${data.assets.length} 件` },
+  maintenance: { title: "维修中分类", description: "只统计当前需要维修关注的资产。", summary: (data) => `${data.assets.length} 件` },
+  value: { title: "价值分类", description: "按资产分类汇总当前记录的物品价值。", summary: (data) => formatMoney(data.value) },
+};
+
+function getMetricBreakdown(metricKey) {
+  const visibleAssets = getVisibleAssets();
+  const assets = metricKey === "active"
+    ? visibleAssets.filter((asset) => asset.status === "active")
+    : metricKey === "maintenance"
+      ? visibleAssets.filter((asset) => asset.status === "maintenance")
+      : visibleAssets;
+  const groups = new Map();
+  assets.forEach((asset) => {
+    const category = String(asset.category || "").trim() || "未分类";
+    const group = groups.get(category) || { name: category, count: 0, value: 0, assets: [] };
+    group.count += 1;
+    group.value += Number(asset.value) || 0;
+    group.assets.push(asset);
+    groups.set(category, group);
+  });
+  const categories = [...groups.values()]
+    .map((group) => ({ ...group, assets: group.assets.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "zh-CN")) }))
+    .sort((a, b) => b.count - a.count || b.value - a.value || a.name.localeCompare(b.name, "zh-CN"));
+  return { assets, categories, value: assets.reduce((sum, asset) => sum + (Number(asset.value) || 0), 0) };
+}
+
+function renderMetricPopover(metricKey) {
+  const config = METRIC_BREAKDOWN_CONFIG[metricKey];
+  if (!config) return "";
+  const data = getMetricBreakdown(metricKey);
+  const categoryMarkup = data.categories.length
+    ? data.categories
+        .map(
+          (category, index) => `<div class="metric-breakdown-row"><div class="metric-breakdown-main"><span class="metric-category-mark">${String(index + 1).padStart(2, "0")}</span><div><strong>${escapeHtml(category.name)}</strong><small>${category.count} 件资产</small></div></div><strong class="metric-breakdown-value">${metricKey === "value" ? formatMoney(category.value) : `${category.count} 件`}</strong><div class="metric-breakdown-assets">${category.assets.slice(0, 3).map((asset) => `<span>${escapeHtml(asset.name || "未命名资产")}</span>`).join("")}${category.assets.length > 3 ? `<span>还有 ${category.assets.length - 3} 件</span>` : ""}</div></div>`,
+        )
+        .join("")
+    : `<div class="metric-breakdown-empty">${icon("box", 15)}<span>暂无符合条件的资产。</span></div>`;
+  return `<div class="metric-popover" id="metric-popover-${metricKey}" data-metric-popover hidden><div class="metric-popover-head"><div><span class="metric-popover-label">分类明细</span><strong>${config.title}</strong><p>${config.description}</p></div><span class="metric-popover-total">${config.summary(data)}</span></div><div class="metric-breakdown-list">${categoryMarkup}</div></div>`;
+}
+
 function getRecentLogs(limit = 5) {
   return getVisibleAssets()
     .flatMap((asset) => (Array.isArray(asset.logs) ? asset.logs : []).map((log) => ({ ...log, assetName: asset.name, assetId: asset.id })))
@@ -704,9 +780,10 @@ function renderSidebar() {
   const active = state.online.some((source) => source.connected);
   const items = [
     ["overview", "总览", "grid"],
-    ["offline", "线下资产", "box"],
+    ["activity", "最近动态", "clock"],
     ["allocation", "资源调配", "share"],
     ["online", "线上资产", "layers"],
+    ["offline", "线下资产", "box"],
   ];
   return `
     <div class="sidebar-bezel">
@@ -742,7 +819,7 @@ function renderSidebar() {
 }
 
 function renderTopbar() {
-  const titles = { overview: "总览", offline: "线下资产", allocation: "资源调配", online: "线上资产" };
+  const titles = { overview: "总览", activity: "最近动态", allocation: "资源调配", online: "线上资产", offline: "线下资产" };
   const roleLabel = state.access.actor?.role === "owner" ? "主账号" : "子账号";
   const sourceLabel = state.accessSource === "host" ? "宿主权限" : "本地演示";
   return `
@@ -755,18 +832,44 @@ function renderTopbar() {
     </header>`;
 }
 
-function renderMetric(label, value, caption, iconName, tone, delay) {
+function renderMetric(label, value, caption, iconName, tone, delay, metricKey = "") {
+  const interactive = Boolean(metricKey);
+  const element = interactive ? "button" : "section";
+  const attributes = interactive
+    ? ` type="button" data-metric-key="${escapeHtml(metricKey)}" aria-expanded="false" aria-controls="metric-popover-${escapeHtml(metricKey)}" aria-label="查看${escapeHtml(label)}分类明细"`
+    : "";
   return `
-    <div class="bezel reveal ${delay}">
-      <section class="card-core metric-card ${tone}">
+    <div class="bezel reveal metric-bezel ${interactive ? "is-interactive" : ""} ${delay}">
+      <${element} class="card-core metric-card ${tone} ${interactive ? "is-interactive" : ""}"${attributes}>
         <div class="metric-topline">
           <span class="metric-label">${label}</span>
           <span class="metric-symbol">${icon(iconName, 15)}</span>
         </div>
         <div class="metric-value">${value}</div>
         <div class="metric-caption">${caption}</div>
-      </section>
+      </${element}>
+      ${interactive ? renderMetricPopover(metricKey) : ""}
     </div>`;
+}
+
+function closeMetricPopover() {
+  const shell = document.querySelector(".metric-bezel.is-open");
+  if (!shell) return;
+  shell.classList.remove("is-open");
+  shell.querySelector("[data-metric-key]")?.setAttribute("aria-expanded", "false");
+  shell.querySelector("[data-metric-popover]")?.setAttribute("hidden", "");
+}
+
+function toggleMetricPopover(trigger) {
+  const shell = trigger.closest(".metric-bezel");
+  const popover = shell?.querySelector("[data-metric-popover]");
+  if (!shell || !popover) return;
+  const shouldOpen = !shell.classList.contains("is-open");
+  closeMetricPopover();
+  if (!shouldOpen) return;
+  shell.classList.add("is-open");
+  trigger.setAttribute("aria-expanded", "true");
+  popover.removeAttribute("hidden");
 }
 
 function renderSourceMini(source, delay = "") {
@@ -789,8 +892,8 @@ function renderSourceMini(source, delay = "") {
     </div>`;
 }
 
-function renderActivity() {
-  const logs = getRecentLogs(5);
+function renderActivity(limit = 5) {
+  const logs = getRecentLogs(limit);
   if (!logs.length) {
     return `<div class="empty-state"><div><strong>还没有资产日志</strong><p>新增第一件实物资产后，购入、维修和使用轨迹会在这里留下时间线。</p></div></div>`;
   }
@@ -804,6 +907,21 @@ function renderActivity() {
         </div>`,
     )
     .join("")}</div>`;
+}
+
+function renderActivityPage() {
+  const activityCount = getRecentLogs(40).length;
+  return `
+    <section class="view-heading reveal">
+      <div><span class="eyebrow">Activity timeline</span><h1>最近动态</h1><p>所有重要动作都留在时间线上，方便追踪资产从购入、使用到维修和调配的变化。</p></div>
+      <div class="heading-actions"><span class="mini-pill">${icon("clock", 13)} 最近 ${activityCount} 条</span></div>
+    </section>
+    <div class="bezel reveal delay-1">
+      <section class="card-core activity-card activity-page-card">
+        <div class="section-topline"><div><h2 class="section-title">资产时间线</h2><p class="section-description">按发生时间倒序排列，日志只允许新增，不会被删除。</p></div>${icon("clock", 18)}</div>
+        ${renderActivity(40)}
+      </section>
+    </div>`;
 }
 
 function renderOverview() {
@@ -826,10 +944,10 @@ function renderOverview() {
     </section>
 
     <section class="metric-grid">
-      ${renderMetric("线下资产总数", stats.total, "件实物正在台账中", "box", "is-forest", "delay-1")}
-      ${renderMetric("使用中", stats.active, "件资产保持活跃", "check", "is-mint", "delay-2")}
-      ${renderMetric("维修中", stats.maintenance, "件资产需要关注", "wrench", "is-sand", "delay-3")}
-      ${renderMetric("资产总价值", formatMoney(stats.value), latest ? `最近更新 ${formatDateTime(latest.createdAt)}` : "等待第一笔购入记录", "layers", "is-rose", "delay-1")}
+      ${renderMetric("线下资产总数", stats.total, "件实物正在台账中", "box", "is-forest", "delay-1", "total")}
+      ${renderMetric("使用中", stats.active, "件资产保持活跃", "check", "is-mint", "delay-2", "active")}
+      ${renderMetric("维修中", stats.maintenance, "件资产需要关注", "wrench", "is-sand", "delay-3", "maintenance")}
+      ${renderMetric("资产总价值", formatMoney(stats.value), latest ? `最近更新 ${formatDateTime(latest.createdAt)}` : "等待第一笔购入记录", "layers", "is-rose", "delay-1", "value")}
     </section>
 
     <section class="overview-grid">
@@ -848,23 +966,10 @@ function renderOverview() {
             </div>
           </section>
         </div>
-        <div class="bezel reveal delay-3">
-          <section class="card-core activity-card">
-            <div class="section-topline"><div><h2 class="section-title">最近动态</h2><p class="section-description">所有重要动作都留在时间线上</p></div>${icon("clock", 17)}</div>
-            ${renderActivity()}
-          </section>
-        </div>
       </div>
       <div class="overview-column">
-        <div class="reveal"><span class="eyebrow">Online resources</span></div>
         ${renderSourceMini(state.online[0], "delay-1")}
         ${renderSourceMini(state.online[1], "delay-2")}
-        <div class="bezel reveal delay-3">
-          <section class="card-core source-card">
-            <div class="source-topline"><div><h2 class="section-title">线上资产总览</h2><p class="section-description">来自已连接知识库与文件库</p></div><span class="source-icon">${icon("arrowUpRight", 16)}</span></div>
-            <div class="source-count-row"><div><div class="source-count">${onlineTotal()}</div><div class="source-count-label">线上条目合计</div></div><a class="section-link" href="#online" data-view="online">管理连接 ${icon("arrow", 14)}</a></div>
-          </section>
-        </div>
       </div>
     </section>`;
 }
@@ -890,6 +995,22 @@ function renderAssetCard(asset, index) {
     </div>`;
 }
 
+function renderFilterDropdown({ key, id, value, options, ariaLabel }) {
+  const selected = options.find((option) => option.value === value) || options[0];
+  const menuId = `${id}-options`;
+  return `<div class="status-filter" data-filter-menu="${escapeHtml(key)}"><button class="filter-select" id="${escapeHtml(id)}" type="button" data-filter-trigger data-filter-key="${escapeHtml(key)}" aria-haspopup="listbox" aria-expanded="false" aria-controls="${escapeHtml(menuId)}"><span>${escapeHtml(selected.label)}</span><span class="filter-select-chevron">${icon("chevron", 15)}</span></button><div class="status-filter-menu" id="${escapeHtml(menuId)}" role="listbox" aria-label="${escapeHtml(ariaLabel)}" hidden>${options.map((option) => `<button class="status-filter-option ${option.value === selected.value ? "is-selected" : ""}" type="button" role="option" data-filter-option="${escapeHtml(option.value)}" data-filter-key="${escapeHtml(key)}" aria-selected="${option.value === selected.value}"><span>${escapeHtml(option.label)}</span><span class="status-filter-check">${icon("check", 13)}</span></button>`).join("")}</div></div>`;
+}
+
+function renderStatusFilter() {
+  return renderFilterDropdown({ key: "filterStatus", id: "asset-status-filter", value: state.filterStatus, options: STATUS_FILTER_OPTIONS, ariaLabel: "筛选状态" });
+}
+
+function renderAllocationFilters(total, filtered) {
+  const hasFilters = Boolean(state.allocationSearch.trim() || state.allocationStatus !== "all" || state.allocationScope !== "all");
+  const countLabel = hasFilters ? `显示 ${filtered.length} / ${total} 件` : `${total} 件资产`;
+  return `<div class="allocation-toolbar"><form class="search-form allocation-search-form" id="allocation-search-form"><span>${icon("search", 15)}</span><label class="sr-only" for="allocation-search">搜索公司资产</label><input id="allocation-search" name="search" value="${escapeHtml(state.allocationSearch)}" placeholder="搜索资产、分类或使用人" /><button type="submit" aria-label="搜索公司资产">${icon("arrow", 14)}</button></form>${renderFilterDropdown({ key: "allocationStatus", id: "allocation-status-filter", value: state.allocationStatus, options: STATUS_FILTER_OPTIONS, ariaLabel: "筛选公司资产状态" })}${renderFilterDropdown({ key: "allocationScope", id: "allocation-scope-filter", value: state.allocationScope, options: ALLOCATION_SCOPE_OPTIONS, ariaLabel: "筛选使用关系" })}<span class="mini-pill allocation-count">${icon("box", 13)} ${countLabel}</span></div>`;
+}
+
 function renderOffline() {
   const visibleAssets = getVisibleAssets();
   const filtered = visibleAssets
@@ -904,7 +1025,7 @@ function renderOffline() {
     </section>
     <div class="toolbar reveal delay-1">
       <form class="search-form" id="asset-search-form"><span>${icon("search", 15)}</span><label class="sr-only" for="asset-search">搜索资产</label><input id="asset-search" name="search" value="${escapeHtml(state.search)}" placeholder="搜索名称、分类、位置或使用人" /><button type="submit" aria-label="搜索">${icon("arrow", 14)}</button></form>
-      <label class="sr-only" for="asset-status-filter">筛选状态</label><select class="filter-select" id="asset-status-filter" data-filter-status><option value="all" ${state.filterStatus === "all" ? "selected" : ""}>全部状态</option><option value="active" ${state.filterStatus === "active" ? "selected" : ""}>使用中</option><option value="maintenance" ${state.filterStatus === "maintenance" ? "selected" : ""}>维修中</option><option value="worn" ${state.filterStatus === "worn" ? "selected" : ""}>已损耗</option></select>
+      <label class="sr-only" for="asset-status-filter">筛选状态</label>${renderStatusFilter()}
       <span class="mini-pill">${icon("box", 13)} ${countLabel}</span>
     </div>
     ${filtered.length ? `<section class="asset-list">${filtered.map(renderAssetCard).join("")}</section>` : `<div class="bezel reveal delay-2"><div class="card-core empty-state"><div><strong>${visibleAssets.length ? "没有符合条件的资产" : "从第一件实物开始"}</strong><p>${visibleAssets.length ? "试试更换搜索词或状态筛选。" : "记录购入信息、凭证和后续维修日志，形成一条完整的资产轨迹。"}</p>${visibleAssets.length ? `<button class="secondary-button" type="button" data-action="clear-filter">清除筛选</button>` : `<button class="primary-button" type="button" data-action="add-asset">新增第一件资产 <span class="button-icon">${icon("plus", 14)}</span></button>`}</div></div></div>`}`;
@@ -948,7 +1069,7 @@ function renderOnline() {
     <section class="online-grid">${renderOnlineCard(knowledge, 0)}${renderOnlineCard(files, 1)}</section>
     <div class="bezel reveal delay-2">
       <section class="card-core connection-card">
-        <div class="section-topline"><div><h2 class="section-title">入口与连接</h2><p class="section-description">入口链接可以本地保存；数量和分类只能由宿主桥接同步，避免手工数据冒充实时结果。</p></div>${icon("settings", 18)}</div>
+        <div class="section-topline"><div><h2 class="section-title">入口与连接</h2><p class="section-description">入口链接可以本地保存；数量和分类只能由宿主桥接同步，避免手工数据冒充实时结果。</p></div></div>
         <form id="online-config-form">
           <div class="connection-grid">
             <div class="connection-item"><label for="knowledge-entry-url">知识库入口链接</label><input id="knowledge-entry-url" name="knowledgeUrl" type="url" value="${escapeHtml(knowledge.entryUrl)}" placeholder="https://…" /></div>
@@ -1016,9 +1137,33 @@ function renderAllocationAssetRow(asset) {
   return `<div class="allocation-row"><div class="allocation-row-main"><button class="allocation-asset-link" type="button" data-action="view-asset" data-asset-id="${escapeHtml(asset.id)}">${escapeHtml(asset.name)} ${icon("arrowUpRight", 12)}</button><span>${escapeHtml(getAssetAllocationDetail(asset))} · ${escapeHtml(STATUS_LABELS[asset.status] || "未标记状态")}</span></div><div class="allocation-row-side">${renderAllocationActions(asset, true)}</div></div>`;
 }
 
+function matchesAllocationSearch(asset) {
+  const query = state.allocationSearch.trim().toLowerCase();
+  if (!query) return true;
+  return [asset.name, asset.category, asset.location, ...getAssetAssigneeNames(asset), getAssetAllocationLabel(asset)]
+    .filter(Boolean)
+    .some((value) => String(value).toLowerCase().includes(query));
+}
+
+function matchesAllocationScope(asset) {
+  const assigneeCount = getAssetAssigneeIds(asset).length;
+  return state.allocationScope === "all"
+    || (state.allocationScope === "public" && assigneeCount === 0)
+    || (state.allocationScope === "assigned" && assigneeCount === 1)
+    || (state.allocationScope === "shared" && assigneeCount > 1);
+}
+
+function getFilteredAllocationAssets(assets) {
+  return assets
+    .filter((asset) => state.allocationStatus === "all" || asset.status === state.allocationStatus)
+    .filter(matchesAllocationScope)
+    .filter(matchesAllocationSearch);
+}
+
 function renderAllocation() {
   const visibleAssets = getVisibleAssets();
   const companyAssets = visibleAssets.filter(isCompanyAsset).sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
+  const filteredCompanyAssets = getFilteredAllocationAssets(companyAssets);
   const publicAssets = companyAssets.filter(isCompanyPublic);
   const sharedAssets = companyAssets.filter((asset) => getAssetAssigneeIds(asset).length > 1);
   const pendingRequests = state.requests.filter((request) => request.status === "pending");
@@ -1036,12 +1181,12 @@ function renderAllocation() {
     </section>
     <section class="allocation-layout">
       <div class="bezel reveal delay-2"><section class="card-core allocation-panel"><div class="section-topline"><div><h2 class="section-title">${ownerView ? "员工申请" : "我的申请"}</h2><p class="section-description">${ownerView ? "同意后会把申请人加入该公司资产的使用人列表。" : "申请只针对公司公共资源，审批结果由主账号决定。"}</p></div>${icon("users", 18)}</div>${renderAllocationRequests()}</section></div>
-      <div class="bezel reveal delay-3"><section class="card-core allocation-panel"><div class="section-topline"><div><h2 class="section-title">公司资产池</h2><p class="section-description">${ownerView ? "选择多人即可形成共享使用；取消全部选择即回到公司公共。" : "你只能操作自己名下的公司资产，不能调配个人资产。"}</p></div>${icon("share", 18)}</div>${companyAssets.length ? `<div class="allocation-list">${companyAssets.map(renderAllocationAssetRow).join("")}</div>` : `<div class="empty-state allocation-empty"><div><strong>暂无可见的公司资产</strong><p>个人资产不显示在公司资产池中。</p></div></div>`}</section></div>
+      <div class="bezel reveal delay-3"><section class="card-core allocation-panel"><div class="section-topline"><div><h2 class="section-title">公司资产池</h2><p class="section-description">${ownerView ? "选择多人即可形成共享使用；取消全部选择即回到公司公共。" : "你只能操作自己名下的公司资产，不能调配个人资产。"}</p></div>${icon("share", 18)}</div>${companyAssets.length ? `${renderAllocationFilters(companyAssets.length, filteredCompanyAssets)}${filteredCompanyAssets.length ? `<div class="allocation-list">${filteredCompanyAssets.map(renderAllocationAssetRow).join("")}</div>` : `<div class="empty-state allocation-empty"><div><strong>没有符合条件的资产</strong><p>试试更换关键词、状态或使用关系。</p><button class="secondary-button" type="button" data-action="clear-allocation-filter">清除筛选</button></div></div>`}` : `<div class="empty-state allocation-empty"><div><strong>暂无可见的公司资产</strong><p>个人资产不显示在公司资产池中。</p></div></div>`}</section></div>
     </section>`;
 }
 
 function renderApp() {
-  const view = state.view === "offline" ? renderOffline() : state.view === "allocation" ? renderAllocation() : state.view === "online" ? renderOnline() : renderOverview();
+  const view = state.view === "activity" ? renderActivityPage() : state.view === "offline" ? renderOffline() : state.view === "allocation" ? renderAllocation() : state.view === "online" ? renderOnline() : renderOverview();
   const app = document.querySelector("#app");
   app.className = "";
   app.innerHTML = `<div class="app-frame">${renderSidebar()}<div class="main-area">${renderTopbar()}${view}</div></div>`;
@@ -1140,11 +1285,18 @@ function renderDraftPreviews() {
     .join("");
 }
 
+function renderChoiceGroup({ name, selected, options, idPrefix, ariaLabel, disabled = false }) {
+  const selectedValue = options.some((option) => option.value === selected) ? selected : options[0]?.value;
+  const groupClass = name === "ownershipType" ? "is-ownership" : "is-status";
+  return `<div class="choice-group ${groupClass}" role="radiogroup" aria-label="${escapeHtml(ariaLabel)}">${options
+    .map(
+      (option) => `<label class="choice-card is-${escapeHtml(option.value)} ${disabled ? "is-disabled" : ""}"><input id="${escapeHtml(`${idPrefix}-${option.value}`)}" type="radio" name="${escapeHtml(name)}" value="${escapeHtml(option.value)}" ${option.value === selectedValue ? "checked" : ""} ${disabled ? "disabled" : ""} /><span class="choice-card-icon">${icon(option.icon, 15)}</span><span class="choice-card-copy"><strong>${escapeHtml(option.label)}</strong><small>${escapeHtml(option.description)}</small></span><span class="choice-card-check">${icon("check", 12)}</span></label>`,
+    )
+    .join("")}</div>`;
+}
+
 function renderAssignmentField(asset, ownershipType = "company", selectedIds = null) {
-  if (ownershipType === "personal") {
-    const ownerName = asset?.ownerName || getActorName();
-    return `<label>资产调配范围</label><div class="allocation-readonly"><span class="asset-scope">个人资产</span><strong>${escapeHtml(ownerName)}</strong></div><p class="field-help">个人手机等资产只归个人所有，即使主账号可见，也不能分配给其他员工。</p>`;
-  }
+  if (ownershipType === "personal") return "";
   const currentIds = selectedIds || getAssetAssigneeIds(asset);
   if (!hasPermission("manageAllocation")) {
     return `<label>公司资产使用人</label><div class="allocation-readonly"><span class="asset-scope">${currentIds.length ? "已调配" : "公司公共"}</span><strong>${escapeHtml(currentIds.length ? getAssetAssigneeNames({ ...asset, assigneeIds: currentIds }).join("、") : "公司公共资源")}</strong></div><p class="field-help">子账号不能在编辑表单中调配资产；可在资源调配中申请或归还自己名下的公司资产。</p>`;
@@ -1153,7 +1305,22 @@ function renderAssignmentField(asset, ownershipType = "company", selectedIds = n
   const knownIds = new Set(members.map((member) => member.id));
   const legacyMembers = currentIds.filter((id) => !knownIds.has(id)).map((id) => ({ id, name: getMemberName(id, "未知成员"), role: "member" }));
   const options = [...members, ...legacyMembers];
-  return `<label>公司资产使用人 <span>可多选</span></label><div class="member-checklist">${options.length ? options.map((member) => `<label class="member-option"><input type="checkbox" name="assigneeId" value="${escapeHtml(member.id)}" ${currentIds.includes(member.id) ? "checked" : ""} /><span><strong>${escapeHtml(member.name)}</strong><small>${member.role === "owner" ? "主账号" : "子账号"}</small></span></label>`).join("") : `<span class="field-help">宿主尚未返回员工列表，保存后默认进入公司公共资源。</span>`}</div><p class="field-help">不勾选任何人 = 公司公共资源；勾选多人 = 共享使用。只有公司资产可以调配。</p>`;
+  const optionMarkup = options.length
+    ? options
+        .map((member) => {
+          const memberName = String(member.name || "未知成员").trim();
+          const memberMark = memberName.replace(/\s+/g, "").slice(-2) || "成员";
+          const roleLabel = member.role === "owner" ? "主账号" : "子账号";
+          const searchText = `${memberName} ${roleLabel}`.toLowerCase();
+          return `<label class="member-option" data-member-option data-member-search-text="${escapeHtml(searchText)}"><input type="checkbox" name="assigneeId" value="${escapeHtml(member.id)}" ${currentIds.includes(member.id) ? "checked" : ""} /><span class="member-avatar" aria-hidden="true">${escapeHtml(memberMark)}</span><span class="member-copy"><strong>${escapeHtml(memberName)}</strong><small>${roleLabel}</small></span><span class="member-checkmark" aria-hidden="true">${icon("check", 12)}</span></label>`;
+        })
+        .join("")
+    : `<div class="assignment-empty">${icon("users", 15)}<span>宿主尚未返回员工列表，保存后默认进入公司公共资源。</span></div>`;
+  const searchMarkup = options.length
+    ? `<label class="member-search"><span class="sr-only">搜索公司资产使用人</span>${icon("search", 13)}<input type="search" data-member-search placeholder="搜索员工姓名或账号" autocomplete="off" spellcheck="false" /></label>`
+    : "";
+  const emptySearchMarkup = options.length ? `<div class="member-search-empty" data-member-search-empty hidden>${icon("users", 14)}<span>没有找到匹配的员工</span></div>` : "";
+  return `<div class="assignment-heading"><label>公司资产使用人 <span>可多选</span></label><div class="assignment-heading-actions">${searchMarkup}<span class="assignment-count" data-member-search-result>可选 ${options.length} 人</span></div></div><div class="member-checklist">${optionMarkup}</div>${emptySearchMarkup}<p class="field-help assignment-help">${icon("info", 13)}<span>不勾选任何人 = 公司公共资源；勾选多人 = 共享使用。只有公司资产可以调配。</span></p>`;
 }
 
 function openAssetModal(assetId = "") {
@@ -1168,14 +1335,14 @@ function openAssetModal(assetId = "") {
       <div class="form-grid">
         <div class="field is-wide"><label for="asset-name">实物名称<span>*</span></label><input id="asset-name" name="name" required maxlength="120" value="${escapeHtml(valueOfAsset(asset, "name"))}" placeholder="例如：MacBook Pro 14" /></div>
         <div class="field"><label for="asset-category">资产分类</label><input id="asset-category" name="category" maxlength="60" value="${escapeHtml(valueOfAsset(asset, "category"))}" placeholder="例如：办公设备" /></div>
-        <div class="field"><label for="asset-status">物品状态</label><select id="asset-status" name="status"><option value="active" ${valueOfAsset(asset, "status", "active") === "active" ? "selected" : ""}>使用中</option><option value="maintenance" ${valueOfAsset(asset, "status") === "maintenance" ? "selected" : ""}>维修中</option><option value="worn" ${valueOfAsset(asset, "status") === "worn" ? "selected" : ""}>已损耗</option></select></div>
-        <div class="field"><label for="asset-ownership">产权归属</label><select id="asset-ownership" name="ownershipType" ${editing ? "disabled" : ""}><option value="company" ${ownershipType === "company" ? "selected" : ""}>公司资产</option><option value="personal" ${ownershipType === "personal" ? "selected" : ""}>个人资产</option></select>${editing ? `<p class="field-help">资产归属类型创建后保持不变；主账号也不能调配个人资产。</p>` : ""}</div>
+        <div class="field choice-field"><span class="field-label" id="asset-status-label">物品状态</span>${renderChoiceGroup({ name: "status", selected: valueOfAsset(asset, "status", "active"), options: ASSET_STATUS_OPTIONS, idPrefix: "asset-status", ariaLabel: "物品状态" })}</div>
+        <div class="field choice-field"><span class="field-label" id="asset-ownership-label">产权归属</span>${renderChoiceGroup({ name: "ownershipType", selected: ownershipType, options: OWNERSHIP_OPTIONS, idPrefix: "asset-ownership", ariaLabel: "产权归属", disabled: editing })}${editing ? `<p class="field-help">资产归属类型创建后保持不变；主账号也不能调配个人资产。</p>` : ""}</div>
         <div class="field"><label for="asset-purchase-date">购入时间</label><input id="asset-purchase-date" name="purchaseDate" type="date" value="${escapeHtml(valueOfAsset(asset, "purchaseDate"))}" /></div>
         <div class="field"><label for="asset-exit-date">退出时间</label><input id="asset-exit-date" name="exitDate" type="date" value="${escapeHtml(valueOfAsset(asset, "exitDate"))}" /></div>
         <div class="field"><label for="asset-value">物品价值（人民币）</label><input id="asset-value" name="value" type="number" min="0" step="0.01" value="${escapeHtml(valueOfAsset(asset, "value"))}" placeholder="0.00" /></div>
         <div class="field"><label for="asset-location">存放位置</label><input id="asset-location" name="location" maxlength="120" value="${escapeHtml(valueOfAsset(asset, "location"))}" placeholder="例如：A 区 · 3 层 · 03 号柜" /></div>
         <div class="field"><label for="asset-custodian">保管人备注</label><input id="asset-custodian" name="custodian" maxlength="80" value="${escapeHtml(valueOfAsset(asset, "custodian", getAssetAssigneeNames(asset).join("、")))}" placeholder="例如：机房值班组" /></div>
-        <div class="field is-wide" id="asset-allocation-field">${renderAssignmentField(asset, ownershipType)}</div>
+        <div class="field is-wide" id="asset-allocation-field" ${ownershipType === "personal" ? "hidden" : ""}>${renderAssignmentField(asset, ownershipType)}</div>
         <div class="field is-wide"><label for="asset-certificate-url">关联文件库链接</label><input id="asset-certificate-url" name="certificateUrl" type="url" value="${escapeHtml(valueOfAsset(asset, "certificateUrl"))}" placeholder="可选：发票、保修卡或说明书在文件库中的链接" /></div>
         <div class="field is-wide"><label>上传凭证与图片</label><label class="upload-zone" for="asset-files"><input id="asset-files" name="files" type="file" accept="image/*,.pdf,application/pdf" multiple /><span class="upload-icon">${icon("image", 17)}</span><span class="upload-title">拖入或选择物品实拍、发票、保修卡、说明书</span><span class="upload-hint">图片或 PDF · 保存资产时尝试同步到线上文件库，失败仍保留本地副本</span></label>${renderExistingAttachments(asset)}<div id="file-preview-list" class="file-preview-list"></div></div>
         <div class="field is-wide"><div class="ai-callout"><div class="ai-callout-copy">${icon("spark", 17)}<div><strong>AI 图片识别</strong><p>识别图片中的名称、分类、购入日期和金额，结果会先回填为可编辑草稿。</p></div></div><button class="small-button" type="button" data-action="run-ai">开始识别 ${icon("arrow", 13)}</button></div></div>
@@ -1189,10 +1356,11 @@ function openAssetModal(assetId = "") {
 
 function syncAssignmentField() {
   const field = document.querySelector("#asset-allocation-field");
-  const ownershipSelect = document.querySelector("#asset-ownership");
-  if (!field || !ownershipSelect) return;
+  const ownershipInput = document.querySelector('input[name="ownershipType"]:checked');
+  if (!field || !ownershipInput) return;
   const selectedIds = Array.from(document.querySelectorAll('input[name="assigneeId"]:checked')).map((input) => input.value);
-  field.innerHTML = renderAssignmentField(activeDraft?.sourceAsset, ownershipSelect.value, selectedIds);
+  field.hidden = ownershipInput.value === "personal";
+  field.innerHTML = renderAssignmentField(activeDraft?.sourceAsset, ownershipInput.value, selectedIds);
 }
 
 function classifyAttachment(file) {
@@ -1231,6 +1399,13 @@ function normalizeAiFields(response) {
     if (key === "value" && Number.isFinite(Number(raw)) && Number(raw) >= 0) fields[key] = Number(raw);
   }
   return fields;
+}
+
+function setRadioChoice(name, value) {
+  const input = [...document.querySelectorAll(`input[name="${name}"]`)].find((item) => item.value === value && !item.disabled);
+  if (!input) return false;
+  input.checked = true;
+  return true;
 }
 
 function setFormMessage(id, message, tone = "error") {
@@ -1276,6 +1451,11 @@ async function runAiExtraction() {
     };
     let filled = 0;
     Object.entries(fieldMap).forEach(([key, id]) => {
+      if (key === "status") {
+        if (!setRadioChoice("status", String(fields[key]))) return;
+        filled += 1;
+        return;
+      }
       const input = document.querySelector(`#${id}`);
       if (!input || fields[key] === undefined || fields[key] === null || fields[key] === "") return;
       input.value = String(fields[key]).slice(0, input.maxLength > 0 ? input.maxLength : 1000);
@@ -1731,13 +1911,78 @@ async function saveOnlineConfig(event) {
   }
 }
 
+function closeFilterMenu(menu) {
+  menu.classList.remove("is-open");
+  menu.querySelector("[data-filter-trigger]")?.setAttribute("aria-expanded", "false");
+  menu.querySelector(".status-filter-menu")?.setAttribute("hidden", "");
+}
+
+function closeFilterMenus() {
+  document.querySelectorAll(".status-filter.is-open").forEach(closeFilterMenu);
+}
+
+function toggleFilterMenu(trigger) {
+  const menu = trigger.closest(".status-filter");
+  const list = menu?.querySelector(".status-filter-menu");
+  if (!menu || !list) return;
+  const shouldOpen = !menu.classList.contains("is-open");
+  closeFilterMenus();
+  closeMetricPopover();
+  if (!shouldOpen) return;
+  menu.classList.add("is-open");
+  trigger.setAttribute("aria-expanded", "true");
+  list.removeAttribute("hidden");
+}
+
+function focusFilterOption(trigger, offset = 0) {
+  const menu = trigger.closest(".status-filter");
+  const options = [...(menu?.querySelectorAll("[data-filter-option]") || [])];
+  if (!options.length) return;
+  const currentIndex = Math.max(0, options.findIndex((option) => option.getAttribute("aria-selected") === "true"));
+  const nextIndex = (currentIndex + offset + options.length) % options.length;
+  options[nextIndex].focus();
+}
+
+function selectFilterOption(key, value) {
+  const options = FILTER_OPTIONS[key];
+  if (!options || !Object.prototype.hasOwnProperty.call(state, key) || !options.some((option) => option.value === value)) return;
+  closeFilterMenus();
+  state[key] = value;
+  render();
+}
+
 function clearFilter() {
   state.search = "";
   state.filterStatus = "all";
   render();
 }
 
+function clearAllocationFilter() {
+  state.allocationSearch = "";
+  state.allocationStatus = "all";
+  state.allocationScope = "all";
+  render();
+}
+
 function handleAppClick(event) {
+  const filterOption = event.target.closest("[data-filter-option]");
+  if (filterOption) {
+    event.preventDefault();
+    selectFilterOption(filterOption.dataset.filterKey, filterOption.dataset.filterOption);
+    return;
+  }
+  const filterTrigger = event.target.closest("[data-filter-trigger]");
+  if (filterTrigger) {
+    event.preventDefault();
+    toggleFilterMenu(filterTrigger);
+    return;
+  }
+  const metricTarget = event.target.closest("[data-metric-key]");
+  if (metricTarget) {
+    event.preventDefault();
+    toggleMetricPopover(metricTarget);
+    return;
+  }
   const viewTarget = event.target.closest("[data-view]");
   if (viewTarget && !viewTarget.closest(".nav-item") && viewTarget.tagName === "A") event.preventDefault();
   if (viewTarget) {
@@ -1765,11 +2010,14 @@ function handleAppClick(event) {
     window.setTimeout(() => openAssetModal(actionTarget.dataset.assetId), 370);
   }
   if (action === "clear-filter") clearFilter();
+  if (action === "clear-allocation-filter") clearAllocationFilter();
   if (action === "refresh-online") refreshOnline();
   if (action === "focus-online-config") document.querySelector("#knowledge-entry-url, #files-entry-url")?.focus();
 }
 
 function handleDocumentClick(event) {
+  if (!event.target.closest(".status-filter.is-open")) closeFilterMenus();
+  if (!event.target.closest(".metric-bezel.is-open")) closeMetricPopover();
   const target = event.target.closest("[data-action]");
   if (!target) return;
   const action = target.dataset.action;
@@ -1788,16 +2036,32 @@ function handleDocumentClick(event) {
 }
 
 function handleChange(event) {
-  if (event.target.matches("[data-filter-status]")) {
-    state.filterStatus = event.target.value;
-    render();
-  }
   if (event.target.id === "asset-files") {
     const selected = Array.from(event.target.files || []);
     activeDraft.files = selected;
     renderDraftPreviews();
   }
-  if (event.target.id === "asset-ownership") syncAssignmentField();
+  if (event.target.matches('input[name="ownershipType"]')) syncAssignmentField();
+}
+
+function filterMemberOptions(input) {
+  const field = input.closest(".field");
+  const options = [...(field?.querySelectorAll("[data-member-option]") || [])];
+  const query = String(input.value || "").trim().toLowerCase();
+  let visibleCount = 0;
+  options.forEach((option) => {
+    const matches = !query || option.dataset.memberSearchText.includes(query);
+    option.hidden = !matches;
+    if (matches) visibleCount += 1;
+  });
+  const result = field?.querySelector("[data-member-search-result]");
+  if (result) result.textContent = query ? `${visibleCount} / ${options.length} 人` : `可选 ${options.length} 人`;
+  const empty = field?.querySelector("[data-member-search-empty]");
+  if (empty) empty.hidden = visibleCount > 0;
+}
+
+function handleInput(event) {
+  if (event.target.matches("[data-member-search]")) filterMemberOptions(event.target);
 }
 
 function handleSubmit(event) {
@@ -1808,6 +2072,13 @@ function handleSubmit(event) {
     state.view = "offline";
     render();
   }
+  if (event.target.id === "allocation-search-form") {
+    event.preventDefault();
+    const formData = new FormData(event.target);
+    state.allocationSearch = String(formData.get("search") || "").trim();
+    state.view = "allocation";
+    render();
+  }
   if (event.target.id === "online-config-form") saveOnlineConfig(event);
   if (event.target.id === "asset-form") saveAsset(event);
   if (event.target.id === "allocation-form") saveAllocation(event);
@@ -1816,6 +2087,46 @@ function handleSubmit(event) {
 
 function handleKeydown(event) {
   if (event.key === "Escape" && document.querySelector(".modal-backdrop")) closeModal();
+  if (event.key === "Escape") closeMetricPopover();
+  const filterTrigger = event.target.closest?.("[data-filter-trigger]");
+  if (filterTrigger && ["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
+    event.preventDefault();
+    const wasOpen = filterTrigger.closest(".status-filter")?.classList.contains("is-open");
+    toggleFilterMenu(filterTrigger);
+    if (!wasOpen && filterTrigger.closest(".status-filter")?.classList.contains("is-open")) {
+      focusFilterOption(filterTrigger, event.key === "ArrowUp" ? -1 : 0);
+    }
+    return;
+  }
+  const filterOption = event.target.closest?.("[data-filter-option]");
+  if (filterOption) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      selectFilterOption(filterOption.dataset.filterKey, filterOption.dataset.filterOption);
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const options = [...filterOption.closest(".status-filter")?.querySelectorAll("[data-filter-option]") || []];
+      const index = options.indexOf(filterOption);
+      const nextIndex = (index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+      options[nextIndex]?.focus();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      const trigger = filterOption.closest(".status-filter")?.querySelector("[data-filter-trigger]");
+      closeFilterMenus();
+      trigger?.focus();
+      return;
+    }
+  }
+  const metricTarget = event.target.closest?.("[data-metric-key]");
+  if (metricTarget && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+    toggleMetricPopover(metricTarget);
+    return;
+  }
   const card = event.target.closest?.('[data-action="view-asset"]');
   if (card && (event.key === "Enter" || event.key === " ")) {
     event.preventDefault();
@@ -1846,6 +2157,7 @@ const app = document.querySelector("#app");
 app.addEventListener("click", handleAppClick);
 document.addEventListener("click", handleDocumentClick);
 document.addEventListener("change", handleChange);
+document.addEventListener("input", handleInput);
 document.addEventListener("submit", handleSubmit);
 document.addEventListener("keydown", handleKeydown);
 
