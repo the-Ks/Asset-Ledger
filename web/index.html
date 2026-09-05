@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta
+      name="description"
+      content="Asset Ledger 独立 Web 平台的本地开发与内网验收切片"
+    />
+    <title>Asset Ledger · 独立 Web 平台</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="主导航">
+        <div class="brand-block">
+          <div class="brand-mark" aria-hidden="true">AL</div>
+          <div>
+            <p class="eyebrow">ASSET LEDGER</p>
+            <h1>资产台账</h1>
+          </div>
+        </div>
+
+        <div class="environment-card">
+          <span class="status-dot" aria-hidden="true"></span>
+          <div>
+            <strong>本地验收环境</strong>
+            <span>数据只保存在当前浏览器</span>
+          </div>
+        </div>
+
+        <nav class="nav-stack">
+          <p class="nav-label">工作台</p>
+          <button class="nav-item is-active" type="button" data-view="overview">
+            <span class="nav-icon" aria-hidden="true">01</span>
+            <span>总览</span>
+          </button>
+          <button class="nav-item" type="button" data-view="assets">
+            <span class="nav-icon" aria-hidden="true">02</span>
+            <span>资产台账</span>
+            <span class="nav-count" data-nav-asset-count>0</span>
+          </button>
+
+          <p class="nav-label nav-label-spaced">规划中</p>
+          <button class="nav-item is-planned" type="button" data-view="finance">
+            <span class="nav-icon" aria-hidden="true">03</span>
+            <span>采购与财务</span>
+            <span class="planned-tag">规则待定</span>
+          </button>
+          <button class="nav-item is-planned" type="button" data-view="audit">
+            <span class="nav-icon" aria-hidden="true">04</span>
+            <span>审计与设置</span>
+            <span class="planned-tag">Phase 0</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="scope-note">
+            <span class="scope-note-line"></span>
+            <div>
+              <span class="scope-note-title">单组织内部系统</span>
+              <span class="scope-note-copy">脱离 YAPP 独立演进</span>
+            </div>
+          </div>
+          <span class="version-label">LOCAL SLICE · 0.1</span>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <div class="topbar-context">
+            <p class="breadcrumb">组织 / 资产管理</p>
+            <div class="heading-row">
+              <button class="mobile-menu-button" type="button" data-mobile-menu aria-label="打开导航">
+                <span></span><span></span><span></span>
+              </button>
+              <div>
+                <p class="eyebrow accent-eyebrow">INTERNAL WEB PLATFORM</p>
+                <h2 data-page-title>组织资产工作台</h2>
+              </div>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <label class="role-select">
+              <span>本地测试身份</span>
+              <select data-role-select aria-label="选择本地测试身份">
+                <option value="super-admin">超级管理员</option>
+                <option value="senior-admin">高级管理员</option>
+                <option value="employee">员工</option>
+              </select>
+            </label>
+            <span class="local-chip"><span class="chip-dot"></span>LOCAL ONLY</span>
+          </div>
+        </header>
+
+        <div class="workspace-body">
+          <div class="local-warning" role="note">
+            <span class="warning-mark" aria-hidden="true">!</span>
+            <p><strong>本地开发切片：</strong>当前数据仅存储在本浏览器，尚未接入认证、服务端数据库和正式财务规则。</p>
+            <button type="button" class="text-button" data-dismiss-warning aria-label="关闭提示">知道了</button>
+          </div>
+
+          <section class="view-panel is-visible" data-view-panel="overview" aria-labelledby="overview-title">
+            <div class="section-intro">
+              <div>
+                <p class="section-kicker">OVERVIEW / 01</p>
+                <h3 id="overview-title">先看清组织拥有和承担的资产</h3>
+                <p class="section-copy">从统一台账开始，为采购、财务和生命周期事件建立同一条可追溯链路。</p>
+              </div>
+              <button class="primary-button" type="button" data-open-asset-form>
+                <span aria-hidden="true">＋</span>
+                新增资产
+              </button>
+            </div>
+
+            <div class="stats-grid" aria-label="资产统计">
+              <article class="stat-card stat-card-primary">
+                <div class="stat-topline"><span>资产总数</span><span class="stat-index">A01</span></div>
+                <strong data-stat-total>0</strong>
+                <p>当前组织台账记录</p>
+              </article>
+              <article class="stat-card">
+                <div class="stat-topline"><span>资产原值</span><span class="stat-index">A02</span></div>
+                <strong data-stat-value>0</strong>
+                <p>不代表最终账面价值</p>
+              </article>
+              <article class="stat-card">
+                <div class="stat-topline"><span>使用中</span><span class="stat-index">A03</span></div>
+                <strong data-stat-active>0</strong>
+                <p>正在承担使用责任</p>
+              </article>
+              <article class="stat-card stat-card-warm">
+                <div class="stat-topline"><span>待配置规则</span><span class="stat-index">A04</span></div>
+                <strong>4</strong>
+                <p>采购 / 折旧 / 预算 / 对账</p>
+              </article>
+            </div>
+
+            <div class="overview-grid">
+              <article class="surface-card activity-card">
+                <div class="card-heading">
+                  <div>
+                    <p class="section-kicker">NEXT ACTIONS</p>
+                    <h4>Phase 0 收口事项</h4>
+                  </div>
+                  <span class="status-label status-label-pending">待确认</span>
+                </div>
+                <div class="action-list">
+                  <div class="action-row"><span class="action-number">01</span><div><strong>锁定三个角色的权限矩阵</strong><span>明确查看、发起、审批与高风险确认边界</span></div><span class="action-state">权限</span></div>
+                  <div class="action-row"><span class="action-number">02</span><div><strong>确认折旧与对账口径</strong><span>区分折旧、摊销、减值和外部财务数据来源</span></div><span class="action-state">财务</span></div>
+                  <div class="action-row"><span class="action-number">03</span><div><strong>确定未来生产运行环境</strong><span>当前先使用本地或组织内网验收</span></div><span class="action-state">部署</span></div>
+                </div>
+              </article>
+
+              <article class="surface-card principle-card">
+                <div class="principle-quote-mark" aria-hidden="true">“</div>
+                <p class="section-kicker">PRODUCT PRINCIPLE</p>
+                <h4>先让每一项资产有出处，再让每一笔变化可复核。</h4>
+                <p>正式平台从零建账。旧 YAPP 不迁移数据，只作为领域字段和交互规则的参考。</p>
+                <div class="principle-footer"><span class="principle-line"></span><span>ASSET LEDGER / 2026</span></div>
+              </article>
+            </div>
+          </section>
+
+          <section class="view-panel" data-view-panel="assets" aria-labelledby="assets-title" hidden>
+            <div class="section-intro section-intro-assets">
+              <div>
+                <p class="section-kicker">REGISTER / 02</p>
+                <h3 id="assets-title">资产台账</h3>
+                <p class="section-copy">统一管理实物、数字资产、软件授权、车辆和设备。当前为本地验收数据。</p>
+              </div>
+              <button class="primary-button" type="button" data-open-asset-form>
+                <span aria-hidden="true">＋</span>
+                新增资产
+              </button>
+            </div>
+
+            <div class="toolbar surface-card">
+              <label class="search-field">
+                <span class="search-icon" aria-hidden="true">⌕</span>
+                <input type="search" placeholder="搜索名称、编号、责任人或位置" data-asset-search />
+              </label>
+              <label class="filter-select">
+                <span>资产类型</span>
+                <select data-type-filter>
+                  <option value="all">全部类型</option>
+                  <option value="physical">实物资产</option>
+                  <option value="digital">数字资产</option>
+                  <option value="software-license">软件授权</option>
+                  <option value="vehicle">车辆</option>
+                  <option value="equipment">设备</option>
+                </select>
+              </label>
+              <label class="filter-select">
+                <span>状态</span>
+                <select data-status-filter>
+                  <option value="all">全部状态</option>
+                  <option value="in-use">使用中</option>
+                  <option value="maintenance">维修中</option>
+                  <option value="retired">已退出</option>
+                </select>
+              </label>
+              <button class="ghost-button" type="button" data-load-demo>载入演示记录</button>
+            </div>
+
+            <div class="surface-card table-card">
+              <div class="table-heading">
+                <div><h4>全部资产</h4><span data-table-summary>0 条记录</span></div>
+                <span class="table-note">本地浏览器存储 · 不同步云端</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>资产</th><th>类型</th><th>责任人 / 位置</th><th>状态</th><th>原值</th><th><span class="sr-only">操作</span></th></tr>
+                  </thead>
+                  <tbody data-asset-rows></tbody>
+                </table>
+              </div>
+              <div class="empty-state" data-empty-state>
+                <div class="empty-icon" aria-hidden="true">＋</div>
+                <h4>还没有资产记录</h4>
+                <p>正式平台从零建账。创建第一项资产，开始验证统一台账流程。</p>
+                <button class="secondary-button" type="button" data-open-asset-form>创建第一项资产</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="view-panel" data-view-panel="finance" aria-labelledby="finance-title" hidden>
+            <div class="section-intro">
+              <div><p class="section-kicker">FINANCE / PHASE 0</p><h3 id="finance-title">采购与财务</h3><p class="section-copy">财务模块暂不伪装成已完成能力，等待规则确认后再进入实现。</p></div>
+            </div>
+            <div class="planned-grid">
+              <article class="planned-card"><span class="planned-index">01</span><h4>采购</h4><p>供应商、采购记录、合同和发票凭证。</p><span>规则待定</span></article>
+              <article class="planned-card"><span class="planned-index">02</span><h4>折旧 / 摊销</h4><p>按资产类型配置，不把数字资产一律视为固定资产。</p><span>规则待定</span></article>
+              <article class="planned-card"><span class="planned-index">03</span><h4>预算</h4><p>预算编制、占用、执行和调整记录。</p><span>规则待定</span></article>
+              <article class="planned-card"><span class="planned-index">04</span><h4>财务对账</h4><p>先支持明确来源的数据导入，再评估外部系统接口。</p><span>规则待定</span></article>
+            </div>
+          </section>
+
+          <section class="view-panel" data-view-panel="audit" aria-labelledby="audit-title" hidden>
+            <div class="section-intro">
+              <div><p class="section-kicker">CONTROL / PHASE 0</p><h3 id="audit-title">审计与设置</h3><p class="section-copy">认证、服务端授权、审计日志和生产环境配置将在独立 Web 基础阶段实现。</p></div>
+            </div>
+            <div class="control-note surface-card"><div class="control-symbol">◎</div><div><h4>当前没有伪造安全边界</h4><p>这个本地切片只用于验证流程和界面。角色下拉框是测试身份，不等于认证；正式环境不会把浏览器界面过滤当作权限控制。</p></div></div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <div class="modal-backdrop" data-asset-modal hidden>
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="asset-form-title">
+        <div class="modal-heading">
+          <div><p class="section-kicker">REGISTER / NEW RECORD</p><h3 id="asset-form-title">新增资产</h3></div>
+          <button class="icon-button" type="button" data-close-asset-form aria-label="关闭">×</button>
+        </div>
+        <form data-asset-form novalidate>
+          <div class="form-grid">
+            <label class="form-field form-field-wide"><span>资产名称 <em>*</em></span><input name="name" required maxlength="80" placeholder="例如：设计部工作站" /></label>
+            <label class="form-field"><span>资产类型 <em>*</em></span><select name="type" required><option value="physical">实物资产</option><option value="digital">数字资产</option><option value="software-license">软件授权</option><option value="vehicle">车辆</option><option value="equipment">设备</option></select></label>
+            <label class="form-field"><span>状态 <em>*</em></span><select name="status" required><option value="in-use">使用中</option><option value="maintenance">维修中</option><option value="retired">已退出</option></select></label>
+            <label class="form-field"><span>购入 / 生效日期</span><input name="acquisitionDate" type="date" /></label>
+            <label class="form-field"><span>资产原值</span><input name="value" type="number" min="0" step="0.01" inputmode="decimal" placeholder="仅记录原始金额" /></label>
+            <label class="form-field"><span>责任人</span><input name="custodian" maxlength="40" placeholder="未分配" /></label>
+            <label class="form-field"><span>位置</span><input name="location" maxlength="80" placeholder="例如：一楼会议室" /></label>
+            <label class="form-field form-field-wide"><span>备注</span><textarea name="notes" maxlength="240" rows="3" placeholder="补充采购、使用或维护信息"></textarea></label>
+          </div>
+          <p class="form-hint">当前只建立资产台账记录，不计算折旧或账面价值；财务规则将在 Phase 0 确认后接入。</p>
+          <div class="modal-actions"><button class="ghost-button" type="button" data-close-asset-form>取消</button><button class="primary-button" type="submit">保存资产</button></div>
+        </form>
+      </section>
+    </div>
+
+    <div class="toast-region" aria-live="polite" aria-atomic="true" data-toast-region></div>
+  </body>
+</html>
