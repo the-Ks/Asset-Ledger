@@ -8,6 +8,9 @@ const requiredFiles = [
   "web/styles.css",
   "web/app.js",
   "web/server.mjs",
+  "web/local-api.mjs",
+  "web/domain/assets.mjs",
+  "web/storage/json-asset-repository.mjs",
 ];
 
 for (const relativePath of requiredFiles) {
@@ -16,7 +19,7 @@ for (const relativePath of requiredFiles) {
 
 const html = await readFile(resolve(projectRoot, "web/index.html"), "utf8");
 const app = await readFile(resolve(projectRoot, "web/app.js"), "utf8");
-const server = await readFile(resolve(projectRoot, "web/server.mjs"), "utf8");
+const api = await readFile(resolve(projectRoot, "web/local-api.mjs"), "utf8");
 
 const requiredHtmlMarkers = [
   'data-view="overview"',
@@ -39,10 +42,10 @@ for (const marker of requiredAppMarkers) {
   if (!app.includes(marker)) throw new Error(`Web 客户端缺少必要行为：${marker}`);
 }
 
-if (!server.includes('const HOST = "127.0.0.1"')) {
+if (!api.includes('export const LOCAL_HOST = "127.0.0.1"')) {
   throw new Error("本地 Web 服务必须默认绑定 127.0.0.1");
 }
-if (!server.includes("/api/health")) {
+if (!api.includes("/api/health")) {
   throw new Error("本地 Web 服务缺少健康检查入口");
 }
 

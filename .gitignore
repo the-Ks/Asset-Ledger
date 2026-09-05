@@ -47,6 +47,7 @@ temp/
 
 # Local databases and customer/runtime data
 data/
+.local-data/
 *.db
 *.sqlite
 *.sqlite3

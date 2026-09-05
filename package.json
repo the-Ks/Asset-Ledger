@@ -10,6 +10,7 @@
     "check:release": "node scripts/validate-package.mjs --release",
     "pack:yapp": "node scripts/pack-yapp.mjs",
     "release": "npm run pack:yapp && npm run check:release",
-    "start:web": "node web/server.mjs"
+    "start:web": "node web/server.mjs",
+    "test:web": "node --test tests/web-api.test.mjs"
   }
 }
