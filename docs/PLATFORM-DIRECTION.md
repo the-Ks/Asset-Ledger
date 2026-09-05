@@ -18,7 +18,7 @@
 - KNOWN：正式范围包含采购、折旧、预算和财务对账。
 - KNOWN：角色只包含超级管理员、高级管理员和员工。
 - KNOWN：不保留 YAPP 兼容入口。
-- KNOWN：当前 GitHub 仓库为 `https://github.com/the-Ks/Asset-Ledger`，上一版方向提交为 `9d43fa1`。
+- KNOWN：当前 GitHub 仓库为 `https://github.com/the-Ks/Asset-Ledger`，本轮产品边界和部署说明已推送到 `master`，最新提交为 `1758b94`。
 - KNOWN：当前仓库里的 `manifest.json`、`marketplace.json`、`panels/` 和 YAPP 脚本属于已验证的历史实现，不是正式平台目标架构。
 
 ## 产品边界
