@@ -26,9 +26,9 @@
 - AI 图片识别入口：上传识别材料后，调用宿主提供的识别能力，结果以可编辑草稿回填，用户确认后才保存。
 - 线上资产：默认只显示知识库和文件库的数量、分类与入口；不复制外部数据。
 
-## 包格式
+## 历史 YAPP 基线
 
-本项目按 `marketplace-package-format.md` 的 Mini App v2 规范组织，根目录直接包含：
+当前仓库仍保留原 `marketplace-package-format.md` Mini App v2 结构，作为历史功能参考和过渡检查对象。该结构不属于正式平台目标，也不再作为正式用户入口：
 
 ```text
 manifest.json
@@ -41,9 +41,9 @@ panels/asset-ledger-panel.panel/
   app.js
 ```
 
-扩展 ID 为 `asset.ledger`，初始版本为 `0.1.0`，通用分发，运行模式为 `panel-only`。根目录没有 `SKILL.md` 或 `nextclaw.extension.json`，避免被后台识别为其他类型。
+扩展 ID 为 `asset.ledger`，初始版本为 `0.1.0`，运行模式为 `panel-only`。独立 Web 平台建立后，这套 YAPP 清单和 Panel 将归档或删除，不再继续发布。
 
-## 本地检查
+## 历史基线检查
 
 项目不依赖第三方 npm 包。运行：
 
@@ -69,9 +69,9 @@ npm run release
 
 产物位于 `dist/asset.ledger-0.1.0.yapp`，ZIP 根目录直接包含 `manifest.json`、`marketplace.json`、运行组件和 `.napp/`。压缩包不超过后台默认 10 MiB；如果主项目有官方 Desktop App Runtime，交付前仍建议用官方 `napp validate-publish` 和实际安装器复核一次。
 
-## 宿主桥接契约
+## 历史宿主桥接契约
 
-清单声明了 `hostBridge` 能力，但 App 可以在没有桥接实现时启动。宿主如需接入线上资产和 AI，需要在 Panel 环境注入 `window.assetLedgerHost`。AI 只保留版本化接口，不绑定模型、供应商或请求方式：
+以下契约只用于理解旧 Panel 的宿主依赖，不是正式平台接口。清单声明了 `hostBridge` 能力，但 App 可以在没有桥接实现时启动。旧宿主如需接入线上资产和 AI，需要在 Panel 环境注入 `window.assetLedgerHost`。AI 只保留版本化接口，不绑定模型、供应商或请求方式：
 
 ```js
 window.assetLedgerHost = {
@@ -156,7 +156,7 @@ AI 返回字段只能使用上述白名单；日期使用 `YYYY-MM-DD`，状态�
 
 宿主应负责外部平台授权、凭据保管、AI 服务调用、实际文件库上传和最终权限校验；App 只消费已授权结果。`getOnlineLibraries`、`fileLibrary.upload`、`ai.extractAssetFields` 与 `access.*` 都是接口预留，不代表当前已经绑定具体服务。
 
-## 数据与安全边界
+## 历史基线的数据与安全边界
 
 线下资产和附件使用 Panel 的 IndexedDB 本地持久化；没有 IndexedDB 的运行环境只支持无附件的降级存储。附件单文件限制为 25 MiB。外部 URL 仅接受 `http` / `https`，并在新窗口打开。
 
